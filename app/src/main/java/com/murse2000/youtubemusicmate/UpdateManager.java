@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -13,9 +14,11 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.provider.Settings;
 import android.text.method.ScrollingMovementMethod;
 import android.view.View;
+import android.view.WindowManager;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
@@ -233,6 +236,23 @@ final class UpdateManager {
                 dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(!canInstall || downloaded[0] != null);
             }
         });
+        // 다운로드 중 화면이 꺼지면 설치 화면 실행이 차단되므로 화면을 켜 둔다.
+        PowerManager.WakeLock wakeLock = null;
+        if (canInstall) {
+            activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            PowerManager powerManager =
+                    (PowerManager) activity.getSystemService(Context.POWER_SERVICE);
+            if (powerManager != null) {
+                wakeLock = powerManager.newWakeLock(
+                        PowerManager.PARTIAL_WAKE_LOCK, "MusicMate:UpdateDownload");
+                wakeLock.acquire(10 * 60 * 1000L);
+            }
+        }
+        final PowerManager.WakeLock downloadWakeLock = wakeLock;
+        dialog.setOnDismissListener(d -> {
+            activity.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            if (downloadWakeLock != null && downloadWakeLock.isHeld()) downloadWakeLock.release();
+        });
         dialog.show();
         if (!canInstall) return;
 
@@ -307,8 +327,9 @@ final class UpdateManager {
                     dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
                 }
                 Toast.makeText(activity, "업데이트 다운로드 완료", Toast.LENGTH_SHORT).show();
-                dialog.dismiss();
+                // 안내창이 아직 화면에 떠 있는 동안 설치를 실행해야 차단되지 않는다.
                 launchInstaller(activity, file);
+                dialog.dismiss();
             });
         } catch (Exception e) {
             file.delete();
@@ -329,11 +350,33 @@ final class UpdateManager {
             Intent intent = new Intent(Intent.ACTION_VIEW);
             intent.setDataAndType(uri, "application/vnd.android.package-archive");
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-            activity.startActivity(intent);
+            if (activity.hasWindowFocus()) {
+                activity.startActivity(intent);
+            } else {
+                // 화면에 없을 때는 알림을 눌러 설치하도록 안내한다.
+                PendingIntent pending = PendingIntent.getActivity(activity, 0, intent,
+                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+                NotificationManager manager = (NotificationManager)
+                        activity.getSystemService(Context.NOTIFICATION_SERVICE);
+                if (manager != null) {
+                    manager.createNotificationChannel(new NotificationChannel(
+                            CHANNEL_ID, "앱 업데이트", NotificationManager.IMPORTANCE_LOW));
+                    Notification notification = new Notification.Builder(activity, CHANNEL_ID)
+                            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                            .setContentTitle("업데이트 다운로드 완료")
+                            .setContentText("눌러서 설치를 시작하세요.")
+                            .setContentIntent(pending)
+                            .setAutoCancel(true)
+                            .build();
+                    manager.notify(NOTIFICATION_ID, notification);
+                    return;
+                }
+                activity.startActivity(intent);
+            }
         } catch (RuntimeException e) {
             Toast.makeText(activity, "설치 화면을 열 수 없습니다.", Toast.LENGTH_LONG).show();
         } finally {
-            cancelNotification(activity);
+            if (activity.hasWindowFocus()) cancelNotification(activity);
         }
     }
 

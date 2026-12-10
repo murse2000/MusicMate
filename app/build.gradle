@@ -16,8 +16,8 @@ android {
         applicationId 'com.murse2000.youtubemusicmate'
         minSdk 29
         targetSdk 35
-        versionCode 10
-        versionName '0.6.4'
+        versionCode 11
+        versionName '0.6.5'
         buildConfigField 'String', 'YTDLP_VERSION', '"' + runtimeVersion + '"'
         ndk { abiFilters 'arm64-v8a', 'x86_64' }
     }
