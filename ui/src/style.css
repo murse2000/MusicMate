@@ -150,6 +150,19 @@ footer { display: flex; align-items: center; justify-content: center; gap: 7px; 
 }
 .tag-edit-card input:focus { border-color: #ffabc5; outline: none; }
 .danger-icon { background: #e5484d26 !important; color: #ff8f8f !important; border-color: #e5484d59 !important; }
+.lyrics-search-btn {
+  display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 46px;
+  margin-top: 14px; border-radius: 16px; border: 1px solid #ff9cba55; background: #ff9cba14;
+  color: #ffc4d3; font-size: 14px; font-weight: 700;
+}
+.lyrics-search-btn:disabled { opacity: .55; }
+.lyrics-candidates { display: grid; gap: 6px; margin-top: 10px; max-height: 190px; overflow-y: auto; text-align: left; }
+.lyrics-candidate {
+  display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 12px; border-radius: 14px;
+  border: 1px solid var(--stroke); background: #ffffff0d; color: #fff; text-align: left;
+}
+.sync-badge { flex: none; font-size: 10px; font-weight: 800; color: #291322; background: #ff9cba; border-radius: 99px; padding: 3px 8px; }
+.lyrics-none { color: var(--muted); font-size: 12px; margin-top: 10px; }
 .delete-confirm-btn { background: #e5484d !important; border-color: #e5484d !important; color: #fff !important; }
 .song-main, .song-row { -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }
 .theme-panel { padding: 17px; margin-bottom: 13px; }

@@ -79,7 +79,8 @@ function App() {
           <span>Youtube<span className="brand-light">MusicMate</span></span>
         </header>
         {tab === 'home' && <Player library={library} playback={playback} lyrics={lyrics} navigate={setTab} />}
-        <div hidden={tab !== 'playlist'}><Library library={library} playback={playback} savedPlaylist={savedPlaylist} /></div>
+        <div hidden={tab !== 'playlist'}><Library library={library} playback={playback} savedPlaylist={savedPlaylist}
+          lyricsCandidates={download.state.lyricsCandidates} lyricsSearching={download.state.lyricsSearching} /></div>
         <DownloadScreen download={download} active={tab === 'download'} />
       </main>
       {exitShow && (

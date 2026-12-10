@@ -37,6 +37,8 @@ final class MusicSession {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private Consumer<JSONObject> listener;
     private volatile MusicEngine.Track track;
+    private volatile java.util.List<MusicEngine.LyricsCandidate> lyricsCandidates;
+    private volatile boolean lyricsSearching;
     private MusicEngine.PlaylistInfo playlist;
     private String playlistSourceUrl = "";
     private MusicEngine.Saved saved;
@@ -91,6 +93,7 @@ final class MusicSession {
                     .put("folder", folderName).put("customFolder", folder != null)
                     .put("message", message).put("tone", tone).put("progress", progress)
                     .put("aaTheme", preferences.getString("aaTheme", "auto"))
+                    .put("lyricsSearching", lyricsSearching)
                     .put("busy", job == null ? "" : job.action).put("canceling", job != null && job.cancelled);
             if (track != null) {
                 String cover = track.cover() == null ? "" : "/cover.jpg?v=" + trackRevision;
@@ -110,6 +113,19 @@ final class MusicSession {
                         .put("percent", item.percent));
             }
             state.put("queue", queue);
+            if (lyricsCandidates != null) {
+                org.json.JSONArray candidates = new org.json.JSONArray();
+                for (MusicEngine.LyricsCandidate candidate : lyricsCandidates) {
+                    candidates.put(new JSONObject()
+                            .put("id", candidate.id())
+                            .put("title", candidate.title())
+                            .put("artist", candidate.artist())
+                            .put("album", candidate.album())
+                            .put("duration", candidate.duration())
+                            .put("synced", !candidate.synced().isEmpty()));
+                }
+                state.put("lyricsCandidates", candidates);
+            }
             if (playlist != null) {
                 org.json.JSONArray entries = new org.json.JSONArray();
                 for (MusicEngine.PlaylistEntry entry : playlist.entries()) {
@@ -307,6 +323,84 @@ final class MusicSession {
 
     private void toast(String message) {
         main.post(() -> Toast.makeText(context, message, Toast.LENGTH_SHORT).show());
+    }
+
+    void searchLyrics(JSONObject data) {
+        String title = data.optString("title").trim();
+        String artist = data.optString("artist").trim();
+        String album = data.optString("album").trim();
+        if (title.isEmpty()) {
+            toast("곡명을 입력한 뒤 다시 검색해 주세요.");
+            return;
+        }
+        AudioLibrary.Song song = AudioLibrary.get(context).find(data.optString("id"));
+        int duration = song == null ? 0 : (int) (song.duration() / 1000);
+        lyricsSearching = true;
+        main.post(this::refresh);
+        Thread thread = new Thread(() -> {
+            try {
+                java.util.List<MusicEngine.LyricsCandidate> results =
+                        engine.searchLyrics(title, artist, album, duration);
+                synchronized (MusicSession.this) {
+                    lyricsCandidates = results;
+                }
+                if (results.isEmpty()) toast("일치하는 가사를 찾지 못했습니다.");
+            } catch (Exception e) {
+                Log.w("YoutubeMusicMate", "Lyrics search failed", e);
+                synchronized (MusicSession.this) {
+                    lyricsCandidates = java.util.Collections.emptyList();
+                }
+                toast("가사 검색에 실패했습니다. 네트워크를 확인해 주세요.");
+            } finally {
+                lyricsSearching = false;
+                main.post(this::refresh);
+            }
+        }, "musicmate-lyrics-search");
+        thread.start();
+    }
+
+    void applyLyrics(JSONObject data) {
+        String id = data.optString("id");
+        long candidateId = data.optLong("candidateId", -1);
+        AudioLibrary.Song song = AudioLibrary.get(context).find(id);
+        MusicEngine.LyricsCandidate candidate = null;
+        synchronized (this) {
+            if (lyricsCandidates != null) {
+                for (MusicEngine.LyricsCandidate item : lyricsCandidates) {
+                    if (item.id() == candidateId) candidate = item;
+                }
+            }
+        }
+        if (song == null || candidate == null) {
+            toast("선택한 가사를 찾을 수 없습니다. 다시 검색해 주세요.");
+            return;
+        }
+        final MusicEngine.LyricsCandidate chosen = candidate;
+        Thread thread = new Thread(() -> {
+            try {
+                String plain = chosen.plain();
+                if (plain.isEmpty() && !chosen.synced().isEmpty()) {
+                    plain = chosen.synced().replaceAll("\\[\\d+:\\d+(\\.\\d+)?\\]", "").trim();
+                }
+                MusicEngine.Track edited = new MusicEngine.Track(song.uri().toString(),
+                        song.title(), song.artist(), song.album(),
+                        (int) (song.duration() / 1000), null, "");
+                Uri newUri = engine.retag(song.uri(), edited, plain);
+                AudioLibrary.get(context).updateTags(id, song.title(), song.artist(), song.album(), newUri);
+                if (!chosen.synced().isEmpty()) {
+                    new LyricsStore(context).cacheOnline(id, chosen.synced());
+                }
+                synchronized (MusicSession.this) {
+                    lyricsCandidates = null;
+                }
+                main.post(this::refresh);
+                toast("가사를 저장했습니다.");
+            } catch (Exception e) {
+                Log.w("YoutubeMusicMate", "Apply lyrics failed", e);
+                toast(MusicEngine.describe(e));
+            }
+        }, "musicmate-apply-lyrics");
+        thread.start();
     }
 
     void cancelDownload(String id) {

@@ -399,6 +399,8 @@ public final class MainActivity extends Activity {
                         case "removeTrack" -> library.remove(data.optString("id"));
                         case "updateTags" -> session.updateTags(data);
                         case "deleteSongFile" -> session.deleteSongFile(data.optString("id"));
+                        case "searchLyrics" -> session.searchLyrics(data);
+                        case "applyLyrics" -> session.applyLyrics(data);
                         default -> { }
                     }
                 } catch (JSONException e) {

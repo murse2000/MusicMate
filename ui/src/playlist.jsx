@@ -10,7 +10,7 @@ const filters = [
   ['all', '전체 곡'], ['playlists', '플레이리스트'], ['favorites', '즐겨찾기'], ['artist', '가수'], ['album', '앨범'],
 ];
 
-export function Library({ library, playback, savedPlaylist }) {
+export function Library({ library, playback, savedPlaylist, lyricsCandidates, lyricsSearching }) {
   const [category, setCategory] = useState('all');
   const [detail, setDetail] = useState(null);
   const [editing, setEditing] = useState(null);
@@ -139,6 +139,27 @@ export function Library({ library, playback, savedPlaylist }) {
                   onChange={(event) => setTagEdit({ ...tagEdit, [field]: event.target.value })} />
               </label>
             ))}
+            <button type="button" className="lyrics-search-btn" disabled={lyricsSearching}
+              onClick={() => send('searchLyrics', tagEdit)}>
+              <Search size={17} aria-hidden="true" /> {lyricsSearching ? '가사 검색 중…' : '가사 다시 찾기'}
+            </button>
+            {lyricsCandidates && lyricsCandidates.length > 0 && (
+              <div className="lyrics-candidates">
+                {lyricsCandidates.map((candidate) => (
+                  <button type="button" key={candidate.id} className="lyrics-candidate"
+                    onClick={() => { send('applyLyrics', { id: tagEdit.id, candidateId: candidate.id }); setTagEdit(null); }}>
+                    <span className="entry-text">
+                      <span className="entry-title">{candidate.title}</span>
+                      <span className="entry-meta">{candidate.artist}{candidate.duration > 0 ? ` · ${durationText(candidate.duration)}` : ''}</span>
+                    </span>
+                    {candidate.synced && <span className="sync-badge">싱크</span>}
+                  </button>
+                ))}
+              </div>
+            )}
+            {lyricsCandidates && lyricsCandidates.length === 0 && !lyricsSearching && (
+              <p className="lyrics-none">일치하는 가사가 없습니다. 제목·가수명을 정리한 뒤 다시 검색해 보세요.</p>
+            )}
             <div className="exit-actions">
               <button type="button" onClick={() => setTagEdit(null)}>취소</button>
               <button type="submit" className="exit-confirm" disabled={!tagEdit.title.trim()}>저장</button>

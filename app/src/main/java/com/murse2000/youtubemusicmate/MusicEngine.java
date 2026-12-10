@@ -57,6 +57,7 @@ final class MusicEngine {
         }
     }
 
+    record LyricsCandidate(long id, String title, String artist, String album, int duration, String plain, String synced) { }
     record PlaylistEntry(String id, String title, String artist, int duration) { }
     record PlaylistInfo(String title, java.util.List<PlaylistEntry> entries) { }
     record Saved(Uri uri, String name, String summary, String timedLyrics) { }
@@ -390,13 +391,17 @@ final class MusicEngine {
     }
 
     Uri retag(Uri sourceUri, Track edited) throws Exception {
+        return retag(sourceUri, edited, null);
+    }
+
+    Uri retag(Uri sourceUri, Track edited, String lyricsOverride) throws Exception {
         initialize();
         checkCancellation();
         TrackDetails details = new TrackDetails(context);
         AudioLibrary.Song probe = new AudioLibrary.Song(
                 "retag-" + sourceUri.hashCode(), sourceUri, edited.title(), edited.artist(), edited.album(), 0, 0);
         byte[] cover = details.artwork(probe);
-        String lyricsText = details.lyrics(sourceUri);
+        String lyricsText = lyricsOverride != null ? lyricsOverride : details.lyrics(sourceUri);
         Track withCover = new Track(edited.url(), edited.title(), edited.artist(), edited.album(),
                 edited.duration(), cover.length == 0 ? null : cover, "");
         File temp = File.createTempFile("retag-", ".mp3", context.getCacheDir());
@@ -565,6 +570,32 @@ final class MusicEngine {
             }
         } catch (IOException ignored) {
             return null;
+        }
+    }
+
+    java.util.List<LyricsCandidate> searchLyrics(String title, String artist, String album, int duration) throws Exception {
+        Uri.Builder request = Uri.parse("https://lrclib.net/api/search").buildUpon()
+                .appendQueryParameter("track_name", title);
+        if (!artist.isEmpty()) request.appendQueryParameter("artist_name", artist);
+        if (!album.isEmpty()) request.appendQueryParameter("album_name", album);
+        if (duration > 0) request.appendQueryParameter("duration", String.valueOf(duration));
+        try {
+            org.json.JSONArray results = new org.json.JSONArray(
+                    new String(fetch(request.build().toString(), 1024 * 1024), StandardCharsets.UTF_8));
+            java.util.List<LyricsCandidate> candidates = new java.util.ArrayList<>();
+            for (int i = 0; i < results.length() && candidates.size() < 10; i++) {
+                JSONObject item = results.optJSONObject(i);
+                if (item == null) continue;
+                String plain = value(item, "plainLyrics");
+                String synced = value(item, "syncedLyrics");
+                if (plain.isEmpty() && synced.isEmpty()) continue;
+                candidates.add(new LyricsCandidate(item.optLong("id"),
+                        value(item, "trackName"), value(item, "artistName"), value(item, "albumName"),
+                        Math.max(0, item.optInt("duration")), plain, synced));
+            }
+            return candidates;
+        } catch (MissingResponse e) {
+            return java.util.Collections.emptyList();
         }
     }
 
