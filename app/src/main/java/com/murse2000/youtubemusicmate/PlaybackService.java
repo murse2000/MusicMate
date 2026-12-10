@@ -16,6 +16,7 @@ import androidx.media3.common.Player;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.session.CommandButton;
+import androidx.media3.session.DefaultMediaNotificationProvider;
 import androidx.media3.session.LibraryResult;
 import androidx.media3.session.MediaLibraryService;
 import androidx.media3.session.MediaSession;
@@ -93,6 +94,7 @@ public final class PlaybackService extends MediaLibraryService {
     @Override
     public void onCreate() {
         super.onCreate();
+        setMediaNotificationProvider(new DefaultMediaNotificationProvider.Builder(this).build());
         library = AudioLibrary.get(this);
         search = new CarSearch(library);
         lastPlayback = getSharedPreferences("last_playback", MODE_PRIVATE);
@@ -126,7 +128,8 @@ public final class PlaybackService extends MediaLibraryService {
             }
         };
         session = new MediaLibrarySession.Builder(this, mediaPlayer, new BrowserCallback())
-                .setSessionActivity(sessionActivity).build();
+                .setSessionActivity(sessionActivity)
+                .build();
         library.addListener(libraryListener);
         updateBrowseGroups();
     }
@@ -213,7 +216,8 @@ public final class PlaybackService extends MediaLibraryService {
                                 .buildUpon().add(ADD_FAVORITE).add(REMOVE_FAVORITE).add(ADD_TO_CAR_PLAYLIST).build())
                         .build();
             }
-            if (controller.isTrusted()) {
+            if (controller.isTrusted()
+                    || "com.android.systemui".equals(controller.getPackageName())) {
                 return MediaLibrarySession.Callback.super.onConnect(mediaSession, controller);
             }
             return MediaSession.ConnectionResult.reject();
