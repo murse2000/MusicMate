@@ -1,0 +1,182 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, Download, Heart, ListMusic, ListPlus, MicVocal, Music2, Pause, Play, Plus, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Volume1, Volume2 } from 'lucide-react';
+import { Cover, durationText, send } from './music-ui';
+import { CoverLyrics, Lyrics } from './lyrics';
+import { parseLrc } from './lrc';
+
+export function Player({ library, playback, lyrics, navigate }) {
+  const [panel, setPanel] = useState('');
+  const [showTimed, setShowTimed] = useState(true);
+  const section = useRef(null);
+  const { songs, favorites } = library;
+  const current = songs.find((song) => song.id === playback.id);
+  const previous = songs.find((song) => song.id === playback.lastId);
+  const song = current || previous || songs[0];
+  const actualQueue = Boolean(current && playback.queue?.length);
+  const queue = actualQueue ? playback.queue.map((id) => songs.find((entry) => entry.id === id)).filter(Boolean) : songs;
+  const duration = current ? playback.duration || song?.duration || 0 : song?.duration || 0;
+  const playing = Boolean(current && playback.playing);
+  const position = current ? Math.min(duration || 0, playback.position || 0) : 0;
+  const isFavorite = Boolean(song && favorites.includes(song.id));
+  const starLabel = isFavorite ? '즐겨찾기 해제' : '즐겨찾기에 추가';
+  const ready = Boolean(playback.ready && song);
+  const repeat = playback.repeat || 0;
+  const synced = song && lyrics.id === song.id ? lyrics.synced || '' : '';
+  const timedLines = useMemo(() => parseLrc(synced), [synced]);
+  const hasTimed = timedLines.some((line) => line.text);
+  const plainVisible = panel === 'lyrics' && Boolean(song) && !hasTimed;
+  const timedVisible = Boolean(current && hasTimed && showTimed);
+  const lyricSong = current?.id || (panel === 'lyrics' ? song?.id : undefined);
+
+  useEffect(() => {
+    if (lyricSong) send('trackLyrics', { id: lyricSong });
+  }, [lyricSong]);
+
+  useEffect(() => {
+    if (!timedVisible) return;
+    send('lyricsVisible', { visible: true });
+    return () => send('lyricsVisible', { visible: false });
+  }, [timedVisible]);
+
+  useEffect(() => {
+    if (panel === 'lyrics') window.scrollTo(0, 0);
+    else if (panel) section.current?.scrollIntoView({ block: 'nearest' });
+  }, [panel]);
+
+  function toggle() {
+    if (!song) return;
+    if (current || previous) send('playToggle');
+    else send('playTrack', { id: song.id });
+  }
+
+  function openPanel(name) {
+    setPanel(panel === name ? '' : name);
+  }
+
+  function toggleLyrics() {
+    if (current && hasTimed) {
+      setShowTimed(!showTimed);
+      setPanel('');
+    } else openPanel('lyrics');
+  }
+
+  return (
+    <section className="player-screen" aria-label="음원 플레이어">
+      <div className="player-ambience" aria-hidden="true">
+        {song && <Cover key={song.id} song={song} className="ambient-cover" />}
+      </div>
+      <div className="player-layout">
+        <div className={`player-visual ${plainVisible ? 'player-visual-lyrics' : ''}`}>
+          <Cover key={song?.id || 'empty'} song={song} eager className="player-cover" />
+          <div className="player-shade" aria-hidden="true" />
+          {plainVisible && <Lyrics key={song.id} song={song} lyrics={lyrics} />}
+          {timedVisible && <CoverLyrics lines={timedLines} position={playback.position || 0} />}
+        </div>
+        <div className="player-details">
+          {song ? (
+            <div className="song-heading">
+              <div className="song-heading-copy">
+                <h1>{song.title}</h1>
+                <p>{song.artist || '가수 미상'}</p>
+                {song.album && <small>{song.album}</small>}
+              </div>
+              <PlayerButton label={starLabel} pressed={isFavorite} onClick={() => send('favorite', { id: song.id })}>
+                <Heart fill={isFavorite ? 'currentColor' : 'none'} />
+              </PlayerButton>
+            </div>
+          ) : (
+            <div className="player-empty">
+              <h1>재생할 음원이 없어요</h1>
+              <button className="empty-download" type="button" onClick={() => navigate('download')}><Download size={17} /> 음원 다운로드</button>
+            </div>
+          )}
+
+          <div className="player-timeline">
+            <PlayerSlider label="재생 위치" value={position} max={duration || 1} step={100}
+              disabled={!current || !playback.seekable || !duration} format={(value) => durationText(Math.floor(value / 1000))}
+              onCommit={(position) => send('seek', { position })} />
+            <div className="time-labels"><span>{durationText(Math.floor(position / 1000))}</span>
+              <span>{duration ? `−${durationText(Math.floor(Math.max(0, duration - position) / 1000))}` : '–'}</span></div>
+          </div>
+
+          <div className="player-transport">
+            <PlayerButton label="셔플" pressed={Boolean(playback.shuffle)} disabled={!ready} onClick={() => send('playShuffle')}><Shuffle /></PlayerButton>
+            <PlayerButton label="이전 곡" disabled={!current || !playback.previous} onClick={() => send('playPrevious')}><SkipBack fill="currentColor" /></PlayerButton>
+            <PlayerButton primary label={playing ? '일시정지' : '재생'} disabled={!ready} onClick={toggle}>
+              {playing ? <Pause fill="currentColor" /> : <Play fill="currentColor" />}
+            </PlayerButton>
+            <PlayerButton label="다음 곡" disabled={!current || !playback.next} onClick={() => send('playNext')}><SkipForward fill="currentColor" /></PlayerButton>
+            <PlayerButton label={repeat === 1 ? '한 곡 반복' : repeat === 2 ? '전체 반복' : '반복 꺼짐'} pressed={Boolean(repeat)}
+              disabled={!ready} onClick={() => send('playRepeat')}>{repeat === 1 ? <Repeat1 /> : <Repeat />}</PlayerButton>
+          </div>
+
+          <div className="volume-row">
+            <Volume1 size={17} aria-hidden="true" />
+            <PlayerSlider label="플레이어 음량" value={Math.round((playback.volume ?? 1) * 100)} max={100} step={1}
+              disabled={!playback.ready} format={(value) => `${value}%`} onCommit={(value) => send('playVolume', { volume: value / 100 })} />
+            <Volume2 size={19} aria-hidden="true" />
+          </div>
+
+          <div className="player-actions">
+            <button type="button" aria-pressed={plainVisible || timedVisible} onClick={toggleLyrics} disabled={!song}>
+              <MicVocal size={18} aria-hidden="true" /> 가사
+            </button>
+            <button type="button" aria-expanded={panel === 'queue'} onClick={() => openPanel('queue')} disabled={!queue.length}>
+              <ListMusic size={19} aria-hidden="true" /> 대기열
+            </button>
+            <button type="button" aria-expanded={panel === 'lists'} onClick={() => openPanel('lists')} disabled={!song}>
+              <ListPlus size={19} aria-hidden="true" /> 목록에 추가
+            </button>
+          </div>
+          {playback.message && <p role="status" className="playlist-message">{playback.message}</p>}
+        </div>
+      </div>
+
+      {panel && panel !== 'lyrics' && <section className="panel player-panel" ref={section} aria-labelledby="player-panel-title">
+        <h2 id="player-panel-title">{panel === 'queue' ? '대기열' : '플레이리스트에 추가'}</h2>
+        {panel === 'queue' ? <ol className="player-queue">{queue.map((entry) => (
+            <li key={entry.id}><button type="button" aria-current={entry.id === current?.id || undefined} onClick={() =>
+              actualQueue ? send('playJump', { id: entry.id }) : send('playTrack', { id: entry.id })}>
+              <Music2 size={17} aria-hidden="true" /><span>{entry.title}</span>
+            </button></li>
+          ))}</ol> : library.playlists.length ? <ul className="player-queue">{library.playlists.map((list) => {
+            const added = list.tracks.includes(song?.id);
+            return <li key={list.id}><button type="button" disabled={added || !song}
+              onClick={() => send('addToPlaylist', { id: list.id, song: song.id })}>
+              {added ? <Check size={17} aria-hidden="true" /> : <Plus size={17} aria-hidden="true" />}
+              <span>{list.name}{added ? ' · 추가됨' : ''}</span>
+            </button></li>;
+          })}</ul> : <button className="empty-download" type="button" onClick={() => navigate('playlist')}>재생목록 열기</button>}
+      </section>}
+    </section>
+  );
+}
+
+function PlayerButton({ label, disabled, pressed, primary, onClick, children }) {
+  return (
+    <button type="button" className={`player-control ${primary ? 'player-control-primary' : ''}`} aria-label={label}
+      aria-pressed={pressed} disabled={disabled} onClick={onClick}>
+      <span aria-hidden="true">{children}</span>
+    </button>
+  );
+}
+
+function PlayerSlider({ label, value, max, step, disabled, format, onCommit }) {
+  const [draft, setDraft] = useState(null);
+  const timer = useRef(null);
+  const displayed = draft ?? value;
+  useEffect(() => () => clearTimeout(timer.current), []);
+
+  function update(value) {
+    setDraft(value);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => {
+      onCommit(value);
+      setDraft(null);
+    }, 140);
+  }
+
+  return <input type="range" className="player-slider" aria-label={label} aria-valuetext={format(displayed)}
+    style={{ '--progress': `${Math.min(100, (displayed / max) * 100)}%` }} min="0" max={max} step={step}
+    value={displayed} disabled={disabled} onChange={(event) => update(Number(event.target.value))} />;
+}

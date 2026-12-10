@@ -1,0 +1,220 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  ArrowDown, ArrowLeft, ArrowUp, AudioLines, ChevronRight, Disc3, Heart, ListMusic,
+  Music2, Pencil, Play, Plus, Search, Trash2, UserRound, X,
+} from 'lucide-react';
+import { Cover, durationText, send } from './music-ui';
+import { GlassButton } from './vendor/liquid-glass/glass-button';
+
+const filters = [
+  ['all', '전체 곡'], ['playlists', '플레이리스트'], ['favorites', '즐겨찾기'], ['artist', '가수'], ['album', '앨범'],
+];
+
+export function Library({ library, playback, savedPlaylist }) {
+  const [category, setCategory] = useState('all');
+  const [detail, setDetail] = useState(null);
+  const [editing, setEditing] = useState(null);
+  const [query, setQuery] = useState('');
+  const { songs, playlists, favorites } = library;
+  const songMap = useMemo(() => new Map(songs.map((song) => [song.id, song])), [songs]);
+  const list = detail?.type === 'playlist' ? playlists.find((entry) => entry.id === detail.id) : null;
+  const activeDetail = detail && (detail.type !== 'playlist' || list);
+  const favoritesSet = useMemo(() => new Set(favorites), [favorites]);
+  const term = query.trim().toLocaleLowerCase('ko');
+
+  useEffect(() => {
+    if (!savedPlaylist) return;
+    setEditing(null);
+    setQuery('');
+    setCategory('playlists');
+    setDetail({ type: 'playlist', id: savedPlaylist.id });
+  }, [savedPlaylist]);
+
+  function selectCategory(next) {
+    setDetail(null);
+    setQuery('');
+    setCategory(next);
+  }
+
+  function selectDetail(type, id) {
+    setQuery('');
+    setDetail({ type, id });
+  }
+
+  function newPlaylist() { setEditing({ id: '', name: '', tracks: [] }); }
+
+  if (editing) return <PlaylistEditor value={editing} setValue={setEditing} songs={songs} songMap={songMap}
+    onCancel={() => setEditing(null)} />;
+
+  const grouped = !activeDetail && (category === 'artist' || category === 'album');
+  const groupedPlaylists = !activeDetail && category === 'playlists';
+  const scopedTracks = list ? list.tracks.map((id) => songMap.get(id)).filter(Boolean)
+    : activeDetail ? songs.filter((song) => song[detail.type] === detail.id)
+    : category === 'favorites' ? favorites.map((id) => songMap.get(id)).filter(Boolean) : songs;
+  const visible = scopedTracks.filter((song) => matchesSong(song, term));
+  const scope = list ? `playlist:${list.id}` : activeDetail ? `${detail.type}:${detail.id}` : category;
+  const title = list?.name ?? (activeDetail ? detail.id || unknown(detail.type) : '재생목록');
+
+  function play(id) { send('playTrack', { id, scope }); }
+
+  return (
+    <section className="playlist-page library-page" aria-labelledby="playlist-title">
+      {activeDetail && <button type="button" className="library-back" onClick={() => { setDetail(null); setQuery(''); }}>
+        <ArrowLeft size={19} aria-hidden="true" /> 재생목록
+      </button>}
+      <div className="playlist-heading">
+        <div><h1 id="playlist-title">{title}</h1><p>{activeDetail ? scopedTracks.length : songs.length}곡</p></div>
+        {!activeDetail && <GlassButton size="lg" className="add-mp3" pull={false} icon={<Plus aria-hidden="true" />}
+          iconPosition="start" onClick={() => send('pickMp3')}>MP3 추가</GlassButton>}
+        {list && <GlassButton size="lg" pull={false} className="edit-list" icon={<Pencil aria-hidden="true" />} iconPosition="start"
+          onClick={() => setEditing({ ...list })}>편집</GlassButton>}
+      </div>
+
+      {!activeDetail && <div className="library-categories" role="group" aria-label="음원 분류">
+        {filters.map(([value, label]) => <button key={value} type="button" aria-pressed={category === value}
+          onClick={() => selectCategory(value)}>{label}</button>)}
+      </div>}
+      {(songs.length > 0 || playlists.length > 0) && <label className="library-search">
+        <Search size={18} aria-hidden="true" /><input type="search" aria-label="재생목록 검색" placeholder="재생목록에서 검색"
+          value={query} onChange={(event) => setQuery(event.target.value)} />
+      </label>}
+      {!activeDetail && <button type="button" className="add-playlist" onClick={newPlaylist}>
+        <span className="song-icon"><Plus size={18} aria-hidden="true" /></span><span>새 플레이리스트</span>
+        <ChevronRight size={17} aria-hidden="true" />
+      </button>}
+      {activeDetail && scopedTracks.length > 0 && <GlassButton size="lg" className="play-all" material="tinted" pull={false}
+        disabled={!playback.ready} icon={<Play aria-hidden="true" />} iconPosition="start"
+        onClick={() => play(scopedTracks[0].id)}>전체 재생</GlassButton>}
+      {playback.message && <p className="playlist-message" role="status">{playback.message}</p>}
+
+      {grouped ? <GroupList type={category} songs={songs} term={term} select={selectDetail} />
+        : groupedPlaylists ? <GroupButtons
+          groups={playlists.filter((entry) => includes(entry.name, term)).map((entry) => ({
+            id: entry.id, title: entry.name, count: entry.tracks.length, cover: songMap.get(entry.tracks[0]),
+          }))}
+          empty={term ? '일치하는 플레이리스트가 없습니다.' : '새 플레이리스트에 원하는 곡을 모아 보세요.'}
+          icon={ListMusic} select={(id) => selectDetail('playlist', id)} />
+        : visible.length > 0 ? <ul className="panel song-list" aria-label="음원 목록">
+          {visible.map((song) => <SongRow key={song.id} song={song} favorite={favoritesSet.has(song.id)}
+            playing={playback.id === song.id && playback.playing} active={playback.id === song.id}
+            enabled={Boolean(playback.ready)} allowRemove={!activeDetail && category === 'all'} play={play} />)}
+        </ul> : <LibraryEmpty text={term ? '검색 결과가 없습니다.' : category === 'favorites' ? '즐겨찾기에 넣은 곡이 없습니다.'
+          : activeDetail ? '아직 이 목록에 저장된 곡이 없습니다.' : '다운로드한 MP3가 여기에 표시됩니다.'} />}
+    </section>
+  );
+}
+
+function SongRow({ song, favorite, active, playing, enabled, allowRemove, play }) {
+  return (
+    <li className="song-row" data-active={active}>
+      <button type="button" className="song-main" aria-current={active || undefined} disabled={!enabled} onClick={() => play(song.id)}>
+        <span className="row-art"><Cover song={song} className="song-cover" />
+          {playing && <span className="playing-marker"><AudioLines size={15} aria-hidden="true" /></span>}
+        </span>
+        <span className="song-copy"><strong>{song.title}</strong>
+          <small>{[song.artist, song.duration > 0 ? durationText(Math.floor(song.duration / 1000)) : ''].filter(Boolean).join(' · ') || 'MP3'}</small>
+        </span>
+      </button>
+      <button type="button" className="row-action row-heart" aria-label={`${song.title} ${favorite ? '즐겨찾기 해제' : '즐겨찾기에 추가'}`}
+        aria-pressed={favorite} onClick={() => send('favorite', { id: song.id })}><Heart size={17} fill={favorite ? 'currentColor' : 'none'} /></button>
+      {allowRemove && <button type="button" className="row-action" aria-label={`${song.title}을 전체 곡 목록에서 제거`}
+        onClick={() => send('removeTrack', { id: song.id })}><X size={16} /></button>}
+    </li>
+  );
+}
+
+function GroupList({ type, songs, term, select }) {
+  const buckets = new Map();
+  for (const song of songs) {
+    const id = song[type];
+    const group = buckets.get(id) ?? { id, title: id || unknown(type), count: 0, cover: song };
+    group.count++;
+    buckets.set(id, group);
+  }
+  const groups = [...buckets.values()].filter(({ title }) => includes(title, term))
+    .sort((left, right) => left.title.localeCompare(right.title, 'ko'));
+  return <GroupButtons groups={groups} icon={type === 'artist' ? UserRound : Disc3} select={(id) => select(type, id)}
+    empty={term ? '검색 결과가 없습니다.' : '분류할 음원이 없습니다.'} />;
+}
+
+function GroupButtons({ groups, icon: Icon, select, empty }) {
+  if (!groups.length) return <LibraryEmpty text={empty} />;
+  return <ul className="panel song-list">{groups.map((group) => (
+    <li key={group.id} className="group-row"><button type="button" onClick={() => select(group.id)}>
+      {group.cover ? <Cover song={group.cover} className="song-cover" />
+        : <span className="song-icon"><Icon size={19} aria-hidden="true" /></span>}
+      <span className="song-copy"><strong>{group.title}</strong><small>{group.count}곡</small></span>
+      <ChevronRight size={18} className="group-chevron" aria-hidden="true" />
+    </button></li>
+  ))}</ul>;
+}
+
+function PlaylistEditor({ value, setValue, songs, songMap, onCancel }) {
+  const [query, setQuery] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const selected = new Set(value.tracks);
+  const available = songs.filter((song) => matchesSong(song, query.trim().toLocaleLowerCase('ko')));
+
+  function toggle(id) {
+    setValue({ ...value, tracks: selected.has(id) ? value.tracks.filter((track) => track !== id) : [...value.tracks, id] });
+  }
+
+  function move(from, to) {
+    const tracks = [...value.tracks];
+    [tracks[from], tracks[to]] = [tracks[to], tracks[from]];
+    setValue({ ...value, tracks });
+  }
+
+  function save(event) {
+    event.preventDefault();
+    if (value.name.trim()) send('savePlaylist', value);
+  }
+
+  return (
+    <section className="playlist-page library-page" aria-labelledby="playlist-editor-title">
+      <button type="button" className="library-back" onClick={onCancel}><ArrowLeft size={19} aria-hidden="true" /> 취소</button>
+      <div className="playlist-heading"><h1 id="playlist-editor-title">{value.id ? '플레이리스트 편집' : '새 플레이리스트'}</h1></div>
+      <form onSubmit={save} className="playlist-editor">
+        <label className="playlist-name">이름<input value={value.name} required maxLength={80} placeholder="플레이리스트 이름"
+          onChange={(event) => setValue({ ...value, name: event.target.value })} /></label>
+        {value.tracks.length > 0 && <>
+          <h2>재생 순서</h2>
+          <ol className="panel ordered-tracks">{value.tracks.map((id, index) => (
+            <li key={id}><span>{songMap.get(id)?.title}</span>
+              <button type="button" aria-label={`${index + 1}번째 곡 위로`} disabled={index === 0}
+                onClick={() => move(index, index - 1)}><ArrowUp size={17} /></button>
+              <button type="button" aria-label={`${index + 1}번째 곡 아래로`} disabled={index === value.tracks.length - 1}
+                onClick={() => move(index, index + 1)}><ArrowDown size={17} /></button>
+            </li>
+          ))}</ol>
+        </>}
+        <h2>곡 선택 <small>{value.tracks.length}곡</small></h2>
+        <label className="library-search">
+          <Search size={18} aria-hidden="true" /><input type="search" aria-label="추가할 곡 검색" placeholder="곡명, 가수, 앨범 검색"
+            value={query} onChange={(event) => setQuery(event.target.value)} />
+        </label>
+        {available.length ? <ul className="panel song-choices">{available.map((song) => (
+          <li key={song.id}><label><input type="checkbox" checked={selected.has(song.id)} onChange={() => toggle(song.id)} />
+            <span><strong>{song.title}</strong><small>{song.artist || '가수 미상'}</small></span></label></li>
+        ))}</ul> : <LibraryEmpty text={songs.length ? '검색 결과가 없습니다.' : '곡을 저장하거나 MP3를 추가한 후 선택하세요.'} />}
+        <GlassButton size="lg" type="submit" material="tinted" className="primary-button w-full" pull={false}
+          disabled={!value.name.trim()}>플레이리스트 저장</GlassButton>
+      </form>
+      {value.id && (confirmDelete ? <div className="delete-confirm" role="group" aria-label="플레이리스트 삭제 확인">
+        <p>플레이리스트를 삭제할까요? 원본 MP3는 저장 위치에 남습니다.</p>
+        <button type="button" onClick={() => setConfirmDelete(false)}>취소</button>
+        <button type="button" onClick={() => { send('deletePlaylist', { id: value.id }); onCancel(); }}>삭제</button>
+      </div> : <button type="button" className="delete-playlist" onClick={() => setConfirmDelete(true)}>
+        <Trash2 size={17} aria-hidden="true" /> 플레이리스트 삭제
+      </button>)}
+    </section>
+  );
+}
+
+function LibraryEmpty({ text }) {
+  return <div className="panel playlist-empty"><span className="empty-icon"><Music2 size={23} aria-hidden="true" /></span><p>{text}</p></div>;
+}
+
+function matchesSong(song, term) { return includes(`${song.title} ${song.artist} ${song.album}`, term); }
+function includes(text, term) { return text.toLocaleLowerCase('ko').includes(term); }
+function unknown(type) { return type === 'artist' ? '가수 미상' : '앨범 미상'; }

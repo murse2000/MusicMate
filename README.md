@@ -1,0 +1,63 @@
+# YoutubeMusicMate for Android
+
+Android 10 이상, ARM64 및 x86-64 기기에서 사용할 수 있습니다. React 기반 [Liquid Glass UI](https://github.com/bilalgursen/liquid-glass)의 카드, 버튼, 하단 탭과 WebGL 효과가 앱에 포함되어 있습니다. WebGL을 사용할 수 없는 기기에서는 같은 화면의 CSS 스타일이 표시됩니다.
+
+16 KB 메모리 페이지 기기에서는 포함된 FFmpeg 라이브러리의 호환성 문제로 MP3 변환이 실패할 수 있습니다. [상위 프로젝트 이슈](https://github.com/yausername/youtubedl-android/issues/365)
+
+1. **다운로드** 탭의 **영상 링크**에 주소를 입력하거나, YouTube 또는 YouTube Music의 **공유** 메뉴에서 **YoutubeMusicMate**를 선택합니다.
+2. **영상 정보 조회**를 누른 후 곡명·가수·앨범을 확인하거나 편집합니다.
+3. **MP3로 저장**을 누릅니다. 기본 위치는 `Download/YoutubeMusicMate`이며, **저장 폴더**에서 변경할 수 있습니다.
+4. **저장 완료** 카드의 재생 버튼을 누르거나 **재생목록** 탭에서 곡을 선택하면 **홈**에서 재생됩니다.
+
+**홈**에서는 커버가 화면 상단을 채우고 재생 컨트롤 배경으로 이어집니다. 곡명, 가수와 앨범을 확인하고 재생 위치, 음량, 셔플과 반복을 조작할 수 있습니다. 시간 정보가 있는 곡을 재생하면 커버 위에 현재 가사 한 줄이 자동으로 표시됩니다. 단어 시각이 포함된 LRC는 그 줄 안에서 단어도 차례로 강조합니다.
+
+가사는 MP3의 일반 가사와 LRCLIB의 시간 가사를 사용합니다. 시간 정보가 없는 곡은 **가사**를 눌러 일반 가사를 읽거나 **LRC**를 눌러 시간 가사 파일을 가져올 수 있습니다.
+
+**재생목록**에서는 전체 곡과 즐겨찾기를 검색하고 가수·앨범별로 찾아볼 수 있습니다. **새 플레이리스트**에서 곡을 고르고 순서를 정합니다. **MP3 추가**로 기기의 다른 MP3도 등록할 수 있습니다. 재생목록에서 곡을 제거해도 파일은 저장 위치에 남습니다.
+
+음원은 기기에서 고음질 VBR MP3로 변환합니다. ID3v2.3 태그에는 곡 정보, 가져올 수 있는 영상 표지, 일치하는 LRCLIB 일반 가사가 들어갑니다. 가사가 없어도 MP3는 저장됩니다. 지원 범위는 개별 영상입니다. 영상 접근은 YouTube의 응답과 네트워크에 따라 달라질 수 있습니다. Android가 앱을 종료하면 진행 중인 작업도 종료됩니다.
+
+## Android Auto 플레이어
+
+휴대전화를 Android Auto에 연결하고 차량 화면의 앱 목록에서 **YoutubeMusicMate**를 선택합니다. 저장한 곡은 **전체 곡**, **즐겨찾기**, **플레이리스트**에서 재생할 수 있습니다. **둘러보기**에서는 최근 추가한 곡을 최대 50개까지 보고 가수별·앨범별로 찾아볼 수 있습니다. 차량 재생 화면의 하트 버튼으로 현재 곡을 즐겨찾기에 추가하거나 해제하면 휴대전화에도 반영됩니다. 차량 화면 구성에 따라 하트 버튼은 더보기 메뉴에 표시될 수 있습니다.
+
+음성으로 곡·가수·앨범을 찾거나 “퇴근길 플레이리스트 틀어 줘”처럼 이름을 말해 저장된 플레이리스트를 재생할 수 있습니다. 플레이리스트 이름과 곡 정보는 띄어쓰기 차이를 허용합니다. 앱이 차량에 정사각형 표지를 전달하며 차량 화면의 크기와 배치는 Android Auto가 결정합니다. 싱크 가사, MP3 내려받기와 재생목록 편집은 휴대전화 앱에서 이용할 수 있습니다.
+
+APK로 직접 설치한 앱이 차량 화면에 표시되지 않으면, 휴대전화의 Android Auto 개발자 설정에서 **알 수 없는 소스**를 허용해야 할 수 있습니다. [Android Auto 테스트 앱 표시 안내](https://developer.android.com/training/cars/testing#allow-unknown-sources)
+
+0.1.0에서 사용하던 기본 다운로드 폴더의 MP3는 업데이트 후 재생목록에 들어옵니다. 0.1.0에서 별도로 선택한 폴더에 저장한 MP3는 **MP3 추가**로 등록할 수 있습니다.
+
+## 개발 빌드
+
+JDK 17, Android SDK Platform 36, Node.js 22.12 이상과 npm이 필요합니다. `ANDROID_HOME`을 설정하거나 `local.properties`에 `sdk.dir`을 지정하세요.
+
+Windows PowerShell에서 이 디렉터리에서 실행합니다.
+
+```powershell
+npm.cmd --prefix ui ci
+.\gradlew.bat :app:assembleDebug
+```
+
+macOS 또는 Linux에서는 같은 디렉터리에서 다음 명령을 실행합니다.
+
+```sh
+npm --prefix ui ci
+sh ./gradlew :app:assembleDebug
+```
+
+결과는 `app/build/outputs/apk/debug/app-debug.apk`입니다. Gradle이 UI를 빌드한 후 해시가 고정된 공식 yt-dlp 릴리스를 패키징합니다. Android Studio에서는 npm 의존성을 설치한 후 이 디렉터리를 프로젝트로 열 수 있습니다.
+
+## 사용한 구성 요소
+
+- Liquid Glass UI의 [MIT 라이선스](ui/src/vendor/liquid-glass/LICENSE)와 복사한 공식 컴포넌트는 `ui/src/vendor/liquid-glass/`에 있습니다.
+- [youtubedl-android](https://github.com/yausername/youtubedl-android)로 Python, QuickJS와 FFmpeg를 포함합니다.
+- [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.06)와 [LRCLIB](https://lrclib.net/docs)를 사용합니다.
+- [AndroidX Media3](https://developer.android.com/media/media3/session/serve-content) 재생 서비스를 휴대전화와 Android Auto가 함께 사용합니다.
+- `ui/src/record.png`는 내장 ImageGen으로 만든 배경입니다.
+
+<details>
+<summary>배경 이미지 생성 프롬프트</summary>
+
+> Portrait 2:3 abstract background artwork for a Korean YouTube-to-MP3 Android app with translucent Liquid Glass interface. Premium dark audiophile editorial photograph, a single real translucent peach pink and coral colored vinyl record close-up, with polished concentric vinyl grooves and soft bright pink specular crescent across the upper-middle right, subtle raspberry and dark plum with near-black lighting. The disc is large (60 percent image width) and centered slightly right at y=27%, partly cropped at right edge, with the center label a muted dark plum without lettering. Fade naturally into almost solid black-plum (#120e18) by the lower 48% of the image; the lower background carries text and needs no objects or highlights. Uppermost area also dark for legible app title. Create depth and visible texture for a translucent overlay to refract. No people. No letters, logos, words, controls, buttons, device frames, or UI. Crisp physical texture, soft subtle grain, sophisticated restrained color.
+
+</details>

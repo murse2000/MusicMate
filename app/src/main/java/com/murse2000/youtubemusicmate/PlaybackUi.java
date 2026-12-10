@@ -1,0 +1,209 @@
+package com.murse2000.youtubemusicmate;
+
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.C;
+import androidx.media3.common.PlaybackException;
+import androidx.media3.common.Player;
+import androidx.media3.common.util.UnstableApi;
+import androidx.media3.session.MediaController;
+import androidx.media3.session.SessionToken;
+
+import com.google.common.util.concurrent.ListenableFuture;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.util.concurrent.ExecutionException;
+import java.util.function.Consumer;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+@UnstableApi
+final class PlaybackUi {
+    private final Consumer<JSONObject> listener;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ListenableFuture<MediaController> connection;
+    private final Runnable tick = this::refresh;
+    private final SharedPreferences history;
+    private MediaController player;
+    private boolean visible;
+    private boolean lyricsVisible;
+    private boolean released;
+    private String deferredId = "";
+    private List<AudioLibrary.Song> deferredQueue = Collections.emptyList();
+    private JSONArray queue = new JSONArray();
+    private String error = "";
+
+    PlaybackUi(Context context, Consumer<JSONObject> listener) {
+        this.listener = listener;
+        history = context.getSharedPreferences("last_playback", Context.MODE_PRIVATE);
+        SessionToken token = new SessionToken(context, new ComponentName(context, PlaybackService.class));
+        connection = new MediaController.Builder(context, token).setListener(new MediaController.Listener() {
+            @Override
+            public void onDisconnected(MediaController controller) {
+                player = null;
+                if (!released) showMessage("재생 연결이 끊겼습니다. 앱을 다시 열어 주세요.");
+            }
+        }).buildAsync();
+        connection.addListener(this::connected, command -> main.post(command));
+    }
+
+    private void connected() {
+        if (released) return;
+        try {
+            player = connection.get();
+            player.addListener(new Player.Listener() {
+                @Override
+                public void onEvents(Player source, Player.Events events) {
+                    if (events.contains(Player.EVENT_TIMELINE_CHANGED)) updateQueue();
+                    refresh();
+                }
+
+                @Override
+                public void onPlayerError(PlaybackException error) {
+                    showMessage("이 MP3를 재생할 수 없습니다. 파일이 이동했거나 접근 권한이 바뀌었는지 확인하세요.");
+                }
+            });
+            updateQueue();
+            if (!deferredId.isEmpty()) {
+                String id = deferredId;
+                deferredId = "";
+                play(id, deferredQueue);
+                deferredQueue = Collections.emptyList();
+            }
+            refresh();
+        } catch (ExecutionException | InterruptedException e) {
+            showMessage("재생 서비스에 연결하지 못했습니다.");
+        }
+    }
+
+    void play(String id, List<AudioLibrary.Song> tracks) {
+        int start = -1;
+        List<MediaItem> items = new ArrayList<>(tracks.size());
+        Bundle options = new Bundle();
+        options.putBoolean(PlaybackService.EXPLICIT_QUEUE, true);
+        MediaItem.RequestMetadata request = new MediaItem.RequestMetadata.Builder().setExtras(options).build();
+        for (AudioLibrary.Song track : tracks) {
+            if (track.id().equals(id)) start = items.size();
+            items.add(new MediaItem.Builder().setMediaId(track.id()).setRequestMetadata(request).build());
+        }
+        if (start < 0) return;
+        if (player == null) {
+            if (!connection.isDone()) {
+                deferredId = id;
+                deferredQueue = tracks;
+            } else showMessage("재생 서비스에 연결하지 못했습니다.");
+            return;
+        }
+        error = "";
+        player.setMediaItems(items, start, C.TIME_UNSET);
+        player.prepare();
+        player.play();
+        refresh();
+    }
+
+    void toggle() {
+        if (player == null) return;
+        error = "";
+        if (player.getPlayWhenReady() && player.getPlaybackState() != Player.STATE_ENDED) player.pause();
+        else {
+            if (player.getPlaybackState() == Player.STATE_ENDED) player.seekToDefaultPosition();
+            if (player.getPlaybackState() == Player.STATE_IDLE && player.getCurrentMediaItem() != null) player.prepare();
+            player.play();
+        }
+    }
+
+    void step(boolean next) {
+        if (player == null) return;
+        error = "";
+        if (next) player.seekToNextMediaItem();
+        else player.seekToPrevious();
+    }
+
+    void jump(String id) {
+        if (player == null) return;
+        for (int index = 0; index < player.getMediaItemCount(); index++) {
+            if (id.equals(player.getMediaItemAt(index).mediaId)) {
+                player.seekToDefaultPosition(index);
+                if (player.getPlaybackState() == Player.STATE_IDLE) player.prepare();
+                player.play();
+                return;
+            }
+        }
+    }
+
+    void setVolume(double value) { if (player != null) player.setVolume((float) Math.max(0, Math.min(1, value))); }
+    void shuffle() { if (player != null) player.setShuffleModeEnabled(!player.getShuffleModeEnabled()); }
+
+    void repeat() {
+        if (player == null) return;
+        int next = switch (player.getRepeatMode()) {
+            case Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL;
+            case Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE;
+            default -> Player.REPEAT_MODE_OFF;
+        };
+        player.setRepeatMode(next);
+    }
+
+    void seek(long position) {
+        if (player == null || !player.isCurrentMediaItemSeekable() || player.getDuration() <= 0) return;
+        player.seekTo(Math.max(0, Math.min(position, player.getDuration())));
+    }
+
+    void showMessage(String message) { error = message; refresh(); }
+
+    void setVisible(boolean visible) {
+        this.visible = visible;
+        refresh();
+    }
+
+    void setLyricsVisible(boolean visible) {
+        lyricsVisible = visible;
+        refresh();
+    }
+
+    void refresh() {
+        main.removeCallbacks(tick);
+        if (released) return;
+        try {
+            JSONObject data = new JSONObject().put("ready", player != null).put("message", error)
+                    .put("lastId", history.getString("id", "")).put("queue", queue);
+            if (player != null) {
+                MediaItem current = player.getCurrentMediaItem();
+                if (current != null) data.put("id", current.mediaId);
+                data.put("playing", player.getPlayWhenReady() && player.getPlaybackState() != Player.STATE_ENDED)
+                        .put("position", Math.max(0, player.getCurrentPosition()))
+                        .put("duration", Math.max(0, player.getDuration()))
+                        .put("seekable", player.isCurrentMediaItemSeekable())
+                        .put("previous", player.hasPreviousMediaItem() || player.isCurrentMediaItemSeekable())
+                        .put("next", player.hasNextMediaItem()).put("volume", player.getVolume())
+                        .put("shuffle", player.getShuffleModeEnabled()).put("repeat", player.getRepeatMode());
+                if (visible && player.isPlaying()) main.postDelayed(tick, lyricsVisible ? 160 : 650);
+            }
+            listener.accept(data);
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private void updateQueue() {
+        JSONArray order = new JSONArray();
+        for (int index = 0; index < player.getMediaItemCount(); index++) order.put(player.getMediaItemAt(index).mediaId);
+        queue = order;
+    }
+
+    void close() {
+        released = true;
+        main.removeCallbacks(tick);
+        MediaController.releaseFuture(connection);
+    }
+}

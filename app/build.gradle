@@ -1,0 +1,78 @@
+plugins {
+    id 'com.android.application' version '8.10.1'
+}
+
+def uiDir = rootProject.file('ui')
+def npm = System.getProperty('os.name').toLowerCase(Locale.ROOT).contains('windows') ? 'npm.cmd' : 'npm'
+def runtimeResources = layout.buildDirectory.dir('generated/ytDlp').get().asFile
+def runtimeVersion = '2026.12.06'
+def runtimeSha256 = '72dc239eb5d7706361f166198753981d5353ef2d44672d0a5034a57ce595b26d'
+
+android {
+    namespace 'com.murse2000.youtubemusicmate'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'com.murse2000.youtubemusicmate'
+        minSdk 29
+        targetSdk 35
+        versionCode 7
+        versionName '0.6.1'
+        buildConfigField 'String', 'YTDLP_VERSION', '"' + runtimeVersion + '"'
+        ndk { abiFilters 'arm64-v8a', 'x86_64' }
+    }
+
+    buildFeatures { buildConfig true }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    packaging {
+        jniLibs { useLegacyPackaging true }
+        resources { excludes += ['META-INF/DEPENDENCIES', 'META-INF/LICENSE', 'META-INF/NOTICE'] }
+    }
+
+    sourceSets.main.assets.srcDir new File(uiDir, 'dist')
+    sourceSets.main.res.srcDir runtimeResources
+}
+
+tasks.register('buildInterface', Exec) {
+    workingDir uiDir
+    inputs.files fileTree(uiDir) { exclude 'dist/**', 'node_modules/**' }
+    outputs.dir new File(uiDir, 'dist')
+    commandLine npm, 'run', 'build'
+}
+
+tasks.register('prepareYtDlp') {
+    def target = new File(runtimeResources, 'raw/ytdlp')
+    inputs.property('version', runtimeVersion)
+    inputs.property('sha256', runtimeSha256)
+    outputs.file target
+    doLast {
+        def releaseUrl = "https://github.com/yt-dlp/yt-dlp/releases/download/${runtimeVersion}/yt-dlp"
+        def connection = URI.create(releaseUrl).toURL().openConnection()
+        connection.connectTimeout = 20000
+        connection.readTimeout = 30000
+        byte[] content = connection.inputStream.withCloseable { it.bytes }
+        def digest = java.security.MessageDigest.getInstance('SHA-256').digest(content).encodeHex().toString()
+        if (digest != runtimeSha256) throw new GradleException('yt-dlp release checksum mismatch')
+        target.parentFile.mkdirs()
+        target.bytes = content
+    }
+}
+
+tasks.named('preBuild') { dependsOn 'buildInterface', 'prepareYtDlp' }
+
+dependencies {
+    implementation platform('org.jetbrains.kotlin:kotlin-bom:1.9.24')
+    implementation 'io.github.junkfood02.youtubedl-android:library:0.18.1'
+    implementation 'io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1'
+    implementation 'androidx.core:core:1.13.1'
+    implementation 'androidx.documentfile:documentfile:1.0.1'
+    implementation 'androidx.media3:media3-exoplayer:1.11.1'
+    implementation 'androidx.media3:media3-session:1.11.1'
+    implementation 'com.fasterxml.jackson.core:jackson-databind:2.20.2'
+    implementation 'commons-io:commons-io:2.19.0'
+}

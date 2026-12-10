@@ -1,0 +1,470 @@
+package com.murse2000.youtubemusicmate;
+
+import android.app.PendingIntent;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Process;
+
+import androidx.media3.common.AudioAttributes;
+import androidx.media3.common.C;
+import androidx.media3.common.ForwardingPlayer;
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.MediaMetadata;
+import androidx.media3.common.Player;
+import androidx.media3.common.util.UnstableApi;
+import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.session.CommandButton;
+import androidx.media3.session.LibraryResult;
+import androidx.media3.session.MediaLibraryService;
+import androidx.media3.session.MediaSession;
+import androidx.media3.session.SessionCommand;
+import androidx.media3.session.SessionError;
+import androidx.media3.session.SessionResult;
+
+import com.google.common.collect.ImmutableList;
+import com.google.common.util.concurrent.Futures;
+import com.google.common.util.concurrent.ListenableFuture;
+
+import java.text.Collator;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+
+@UnstableApi
+public final class PlaybackService extends MediaLibraryService {
+    static final String SHOW_PLAYLIST = "com.murse2000.youtubemusicmate.SHOW_PLAYLIST";
+    static final String EXPLICIT_QUEUE = "com.murse2000.youtubemusicmate.EXPLICIT_QUEUE";
+    private static final String ROOT = "musicmate-root";
+    private static final String ALL = "musicmate-playlist";
+    private static final String FAVORITES = "favorites";
+    private static final String COLLECTION = "playlists";
+    private static final String EXPLORE = "explore";
+    private static final String RECENT = "recent";
+    private static final String ARTISTS = "artists";
+    private static final String ALBUMS = "albums";
+    private static final String LIST_PREFIX = "playlist:";
+    private static final String ARTIST_PREFIX = "artist:";
+    private static final String ALBUM_PREFIX = "album:";
+    private static final MediaItem ROOT_ITEM = folder(ROOT, "YoutubeMusicMate", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED);
+    private static final MediaItem ALL_ITEM = folder(ALL, "전체 곡", MediaMetadata.MEDIA_TYPE_PLAYLIST);
+    private static final MediaItem FAVORITES_ITEM = folder(FAVORITES, "즐겨찾기", MediaMetadata.MEDIA_TYPE_PLAYLIST);
+    private static final MediaItem COLLECTION_ITEM = folder(COLLECTION, "플레이리스트", MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS);
+    private static final MediaItem EXPLORE_ITEM = folder(EXPLORE, "둘러보기", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED);
+    private static final MediaItem RECENT_ITEM = folder(RECENT, "최근 추가한 곡", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED);
+    private static final MediaItem ARTISTS_ITEM = folder(ARTISTS, "가수별", MediaMetadata.MEDIA_TYPE_FOLDER_ARTISTS);
+    private static final MediaItem ALBUMS_ITEM = folder(ALBUMS, "앨범별", MediaMetadata.MEDIA_TYPE_FOLDER_ALBUMS);
+    private static final List<MediaItem> ROOT_CHILDREN = Arrays.asList(ALL_ITEM, FAVORITES_ITEM, COLLECTION_ITEM, EXPLORE_ITEM);
+    private static final List<MediaItem> EXPLORE_CHILDREN = Arrays.asList(RECENT_ITEM, ARTISTS_ITEM, ALBUMS_ITEM);
+    private static final SessionCommand ADD_FAVORITE = new SessionCommand("musicmate.addFavorite", Bundle.EMPTY);
+    private static final SessionCommand REMOVE_FAVORITE = new SessionCommand("musicmate.removeFavorite", Bundle.EMPTY);
+    private static final CommandButton ADD_FAVORITE_BUTTON = new CommandButton.Builder(CommandButton.ICON_HEART_UNFILLED)
+            .setDisplayName("즐겨찾기에 추가").setSessionCommand(ADD_FAVORITE)
+            .setSlots(CommandButton.SLOT_FORWARD_SECONDARY, CommandButton.SLOT_OVERFLOW).build();
+    private static final CommandButton REMOVE_FAVORITE_BUTTON = new CommandButton.Builder(CommandButton.ICON_HEART_FILLED)
+            .setDisplayName("즐겨찾기 해제").setSessionCommand(REMOVE_FAVORITE)
+            .setSlots(CommandButton.SLOT_FORWARD_SECONDARY, CommandButton.SLOT_OVERFLOW).build();
+
+    private AudioLibrary library;
+    private CarSearch search;
+    private MediaLibrarySession session;
+    private ExoPlayer player;
+    private SharedPreferences lastPlayback;
+    private List<CommandButton> favoriteButtons = Collections.emptyList();
+    private Set<String> browsedGroups = Collections.emptySet();
+    private final Runnable libraryListener = this::libraryChanged;
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        library = AudioLibrary.get(this);
+        search = new CarSearch(library);
+        lastPlayback = getSharedPreferences("last_playback", MODE_PRIVATE);
+        AudioAttributes audio = new AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build();
+        player = new ExoPlayer.Builder(this).setAudioAttributes(audio, true)
+                .setHandleAudioBecomingNoisy(true).setWakeMode(C.WAKE_MODE_LOCAL).build();
+        player.setShuffleModeEnabled(lastPlayback.getBoolean("shuffle", false));
+        player.setRepeatMode(lastPlayback.getInt("repeat", Player.REPEAT_MODE_OFF));
+        player.setVolume(lastPlayback.getFloat("volume", 1f));
+        player.addListener(new Player.Listener() {
+            @Override
+            public void onEvents(Player source, Player.Events events) {
+                if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_IS_PLAYING_CHANGED,
+                        Player.EVENT_POSITION_DISCONTINUITY)) rememberPosition();
+                if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) updateFavoriteButton();
+                if (events.containsAny(Player.EVENT_VOLUME_CHANGED, Player.EVENT_REPEAT_MODE_CHANGED,
+                        Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)) {
+                    lastPlayback.edit().putBoolean("shuffle", player.getShuffleModeEnabled())
+                            .putInt("repeat", player.getRepeatMode()).putFloat("volume", player.getVolume()).apply();
+                }
+            }
+        });
+        Intent openPlayer = new Intent(this, MainActivity.class).setAction(SHOW_PLAYLIST);
+        PendingIntent sessionActivity = PendingIntent.getActivity(this, 0, openPlayer, PendingIntent.FLAG_IMMUTABLE);
+        Player mediaPlayer = new ForwardingPlayer(player) {
+            @Override public MediaMetadata getMediaMetadata() {
+                MediaMetadata metadata = super.getMediaMetadata();
+                if (metadata.artworkUri == null || metadata.artworkData == null) return metadata;
+                return metadata.buildUpon().setArtworkData(null, null).build();
+            }
+        };
+        session = new MediaLibrarySession.Builder(this, mediaPlayer, new BrowserCallback())
+                .setSessionActivity(sessionActivity).build();
+        library.addListener(libraryListener);
+        updateBrowseGroups();
+    }
+
+    @Override
+    public MediaLibrarySession onGetSession(MediaSession.ControllerInfo controller) {
+        return session;
+    }
+
+    @Override
+    public void onDestroy() {
+        library.removeListener(libraryListener);
+        rememberPosition();
+        session.release();
+        player.release();
+        super.onDestroy();
+    }
+
+    private void rememberPosition() {
+        MediaItem current = player.getCurrentMediaItem();
+        if (current != null && library.find(current.mediaId) != null) {
+            JSONArray queue = new JSONArray();
+            for (int index = 0; index < player.getMediaItemCount(); index++) queue.put(player.getMediaItemAt(index).mediaId);
+            lastPlayback.edit().putString("id", current.mediaId).putLong("position", player.getCurrentPosition())
+                    .putString("queue", queue.toString()).apply();
+        }
+    }
+
+    private void libraryChanged() {
+        for (int index = player.getMediaItemCount() - 1; index >= 0; index--) {
+            if (library.find(player.getMediaItemAt(index).mediaId) == null) player.removeMediaItem(index);
+        }
+        session.notifyChildrenChanged(ALL, library.snapshot().size(), null);
+        session.notifyChildrenChanged(FAVORITES, library.favorites().size(), null);
+        session.notifyChildrenChanged(RECENT, library.recentlyAdded().size(), null);
+        List<AudioLibrary.Playlist> lists = library.playlists();
+        session.notifyChildrenChanged(COLLECTION, lists.size(), null);
+        for (AudioLibrary.Playlist list : lists) session.notifyChildrenChanged(LIST_PREFIX + list.id(), list.tracks().size(), null);
+        updateBrowseGroups();
+        updateFavoriteButton();
+    }
+
+    private void updateBrowseGroups() {
+        Set<String> visibleGroups = new HashSet<>();
+        for (String category : Arrays.asList(ARTISTS, ALBUMS)) {
+            Map<String, Integer> names = groupNames(category);
+            session.notifyChildrenChanged(category, names.size(), null);
+            for (var group : names.entrySet()) {
+                String id = groupId(category, group.getKey());
+                visibleGroups.add(id);
+                session.notifyChildrenChanged(id, group.getValue(), null);
+            }
+        }
+        for (String id : browsedGroups) {
+            if (!visibleGroups.contains(id)) session.notifyChildrenChanged(id, 0, null);
+        }
+        browsedGroups = visibleGroups;
+    }
+
+    private void updateFavoriteButton() {
+        MediaItem current = player.getCurrentMediaItem();
+        List<CommandButton> buttons = Collections.emptyList();
+        if (current != null && library.find(current.mediaId) != null) {
+            buttons = Collections.singletonList(library.isFavorite(current.mediaId) ? REMOVE_FAVORITE_BUTTON : ADD_FAVORITE_BUTTON);
+        }
+        if (session == null || buttons.equals(favoriteButtons)) return;
+        favoriteButtons = buttons;
+        session.setMediaButtonPreferences(buttons);
+    }
+
+    private static boolean canEditFavorites(MediaSession.ControllerInfo controller) {
+        return controller.getUid() == Process.myUid()
+                || ("com.google.android.projection.gearhead".equals(controller.getPackageName())
+                && controller.isPackageNameVerified());
+    }
+
+    private final class BrowserCallback implements MediaLibrarySession.Callback {
+        @Override
+        public MediaSession.ConnectionResult onConnect(MediaSession mediaSession, MediaSession.ControllerInfo controller) {
+            if (canEditFavorites(controller)) {
+                return new MediaSession.ConnectionResult.AcceptedResultBuilder(mediaSession)
+                        .setAvailableSessionCommands(MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
+                                .buildUpon().add(ADD_FAVORITE).add(REMOVE_FAVORITE).build())
+                        .build();
+            }
+            if (controller.isTrusted()) {
+                return MediaLibrarySession.Callback.super.onConnect(mediaSession, controller);
+            }
+            return MediaSession.ConnectionResult.reject();
+        }
+
+        @Override
+        public ListenableFuture<SessionResult> onCustomCommand(MediaSession session, MediaSession.ControllerInfo controller,
+                SessionCommand command, Bundle args) {
+            if (!ADD_FAVORITE.equals(command) && !REMOVE_FAVORITE.equals(command)) {
+                return MediaLibrarySession.Callback.super.onCustomCommand(session, controller, command, args);
+            }
+            if (!canEditFavorites(controller)) {
+                return Futures.immediateFuture(new SessionResult(SessionError.ERROR_PERMISSION_DENIED));
+            }
+            MediaItem current = player.getCurrentMediaItem();
+            if (current == null || !library.setFavorite(current.mediaId, ADD_FAVORITE.equals(command))) {
+                return Futures.immediateFuture(new SessionResult(SessionError.ERROR_BAD_VALUE));
+            }
+            updateFavoriteButton();
+            return Futures.immediateFuture(new SessionResult(SessionResult.RESULT_SUCCESS));
+        }
+
+        @Override
+        public ListenableFuture<LibraryResult<MediaItem>> onGetLibraryRoot(MediaLibrarySession session,
+                MediaSession.ControllerInfo browser, LibraryParams params) {
+            return Futures.immediateFuture(LibraryResult.ofItem(ROOT_ITEM, params));
+        }
+
+        @Override
+        public ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> onGetChildren(MediaLibrarySession session,
+                MediaSession.ControllerInfo browser, String parentId, int page, int pageSize, LibraryParams params) {
+            if (ROOT.equals(parentId)) return page(ROOT_CHILDREN, page, pageSize, params);
+            if (EXPLORE.equals(parentId)) return page(EXPLORE_CHILDREN, page, pageSize, params);
+            if (COLLECTION.equals(parentId)) {
+                List<MediaItem> folders = new ArrayList<>();
+                for (AudioLibrary.Playlist list : library.playlists()) folders.add(playlistFolder(list));
+                return page(folders, page, pageSize, params);
+            }
+            if (ARTISTS.equals(parentId) || ALBUMS.equals(parentId)) {
+                List<MediaItem> folders = new ArrayList<>();
+                for (String name : groupNames(parentId).keySet()) folders.add(groupFolder(groupId(parentId, name)));
+                return page(folders, page, pageSize, params);
+            }
+            if (ALL.equals(parentId)) return page(items(library.snapshot(), false, ""), page, pageSize, params);
+            if (isScopedQueue(parentId)) {
+                return page(items(browseQueue(parentId), false, parentId), page, pageSize, params);
+            }
+            return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_BAD_VALUE));
+        }
+
+        @Override
+        public ListenableFuture<LibraryResult<MediaItem>> onGetItem(MediaLibrarySession session,
+                MediaSession.ControllerInfo browser, String mediaId) {
+            if (ROOT.equals(mediaId)) return Futures.immediateFuture(LibraryResult.ofItem(ROOT_ITEM, null));
+            for (List<MediaItem> folders : Arrays.asList(ROOT_CHILDREN, EXPLORE_CHILDREN)) {
+                for (MediaItem folder : folders) {
+                    if (folder.mediaId.equals(mediaId)) return Futures.immediateFuture(LibraryResult.ofItem(folder, null));
+                }
+            }
+            if (mediaId.startsWith(LIST_PREFIX) && !mediaId.contains("/")) {
+                AudioLibrary.Playlist list = library.playlist(mediaId.substring(LIST_PREFIX.length()));
+                if (list != null) return Futures.immediateFuture(LibraryResult.ofItem(playlistFolder(list), null));
+            }
+            if (isGroup(mediaId) && !mediaId.contains("/") && !browseQueue(mediaId).isEmpty()) {
+                return Futures.immediateFuture(LibraryResult.ofItem(groupFolder(mediaId), null));
+            }
+            AudioLibrary.Song song = resolveId(mediaId);
+            return Futures.immediateFuture(song == null ? LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
+                    : LibraryResult.ofItem(item(song, false, mediaId), null));
+        }
+
+        @Override
+        public ListenableFuture<LibraryResult<Void>> onSearch(MediaLibrarySession session, MediaSession.ControllerInfo browser,
+                String query, LibraryParams params) {
+            session.notifySearchResultChanged(browser, query, searchResults(query).size(), params);
+            return Futures.immediateFuture(LibraryResult.ofVoid(params));
+        }
+
+        @Override
+        public ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> onGetSearchResult(MediaLibrarySession session,
+                MediaSession.ControllerInfo browser, String query, int page, int pageSize, LibraryParams params) {
+            return page(searchResults(query), page, pageSize, params);
+        }
+
+        @Override
+        public ListenableFuture<List<MediaItem>> onAddMediaItems(MediaSession session, MediaSession.ControllerInfo controller,
+                List<MediaItem> requested) {
+            return Futures.immediateFuture(items(resolve(requested), true, ""));
+        }
+
+        @Override
+        public ListenableFuture<MediaSession.MediaItemsWithStartPosition> onSetMediaItems(MediaSession session,
+                MediaSession.ControllerInfo controller, List<MediaItem> requested, int startIndex, long startPositionMs) {
+            if (requested.isEmpty()) return queue(Collections.emptyList(), C.INDEX_UNSET, C.TIME_UNSET);
+            Bundle options = requested.get(0).requestMetadata.extras;
+            boolean explicitQueue = controller.getUid() == Process.myUid() && options != null && options.getBoolean(EXPLICIT_QUEUE);
+            if (requested.size() == 1 && !explicitQueue) {
+                MediaItem selection = requested.get(0);
+                String scope = scope(selection.mediaId);
+                if (ALL.equals(selection.mediaId) || isScopedQueue(selection.mediaId)) {
+                    List<AudioLibrary.Song> catalog = browseQueue(selection.mediaId);
+                    if (!catalog.isEmpty()) return queue(items(catalog, true, ""), 0, startPositionMs);
+                }
+                if (!scope.isEmpty() || !selection.mediaId.contains("/")) {
+                    List<AudioLibrary.Song> catalog = browseQueue(scope);
+                    int index = indexOf(catalog, trackId(selection.mediaId));
+                    if (index != C.INDEX_UNSET) return queue(items(catalog, true, ""), index, startPositionMs);
+                }
+                String query = selection.requestMetadata.searchQuery;
+                if (query != null) {
+                    if (search.isGeneralRequest(query, options)) return onPlaybackResumption(session, controller, true);
+                    List<AudioLibrary.Song> matches = search.playback(query, options);
+                    if (!matches.isEmpty()) return queue(items(matches, true, ""), 0, startPositionMs);
+                }
+            } else {
+                // Resolve each identifier and keep its position in the requested queue.
+                List<AudioLibrary.Song> resolved = resolve(requested);
+                if (resolved.size() == requested.size()) return queue(items(resolved, true, ""), startIndex, startPositionMs);
+            }
+            return Futures.immediateFailedFuture(new IllegalArgumentException("Track is unavailable"));
+        }
+
+        @Override
+        public ListenableFuture<MediaSession.MediaItemsWithStartPosition> onPlaybackResumption(MediaSession session,
+                MediaSession.ControllerInfo controller, boolean isForPlayback) {
+            List<AudioLibrary.Song> catalog = new ArrayList<>();
+            try {
+                JSONArray saved = new JSONArray(lastPlayback.getString("queue", "[]"));
+                for (int index = 0; index < saved.length(); index++) {
+                    AudioLibrary.Song song = library.find(saved.optString(index));
+                    if (song != null) catalog.add(song);
+                }
+            } catch (JSONException ignored) { }
+            if (catalog.isEmpty()) catalog = library.snapshot();
+            if (catalog.isEmpty()) return Futures.immediateFailedFuture(new IllegalStateException("Playlist is empty"));
+            int index = indexOf(catalog, lastPlayback.getString("id", ""));
+            long position = index == C.INDEX_UNSET ? 0 : lastPlayback.getLong("position", 0);
+            return queue(items(catalog, true, ""), Math.max(0, index), position);
+        }
+
+        private List<AudioLibrary.Song> resolve(List<MediaItem> requested) {
+            List<AudioLibrary.Song> result = new ArrayList<>();
+            for (MediaItem mediaItem : requested) {
+                AudioLibrary.Song song = resolve(mediaItem);
+                if (song != null) result.add(song);
+            }
+            return result;
+        }
+
+        private AudioLibrary.Song resolve(MediaItem requested) {
+            AudioLibrary.Song song = resolveId(requested.mediaId);
+            if (song != null) return song;
+            String query = requested.requestMetadata.searchQuery;
+            if (query == null) return null;
+            List<AudioLibrary.Song> matches = search.playback(query, requested.requestMetadata.extras);
+            return matches.isEmpty() ? null : matches.get(0);
+        }
+    }
+
+    private AudioLibrary.Song resolveId(String id) {
+        if (!id.contains("/")) return library.find(id);
+        String scope = scope(id);
+        if (scope.isEmpty()) return null;
+        for (AudioLibrary.Song song : browseQueue(scope)) {
+            if (song.id().equals(trackId(id))) return song;
+        }
+        return null;
+    }
+
+    private static String scope(String id) {
+        int separator = id.indexOf('/');
+        if (separator < 0) return "";
+        String parent = id.substring(0, separator);
+        return isScopedQueue(parent) ? parent : "";
+    }
+
+    private static String trackId(String id) { return id.substring(id.indexOf('/') + 1); }
+
+    private static boolean isScopedQueue(String id) {
+        return !id.contains("/") && (FAVORITES.equals(id) || RECENT.equals(id) || id.startsWith(LIST_PREFIX) || isGroup(id));
+    }
+
+    private static boolean isGroup(String id) { return id.startsWith(ARTIST_PREFIX) || id.startsWith(ALBUM_PREFIX); }
+
+    private List<AudioLibrary.Song> browseQueue(String scope) {
+        return RECENT.equals(scope) ? library.recentlyAdded() : library.queue(isGroup(scope) ? Uri.decode(scope) : scope);
+    }
+
+    private Map<String, Integer> groupNames(String category) {
+        Collator collator = Collator.getInstance(Locale.KOREAN);
+        Map<String, Integer> groups = new TreeMap<>(Comparator.<String>comparingInt(name -> name.isEmpty() ? 1 : 0)
+                .thenComparing(collator::compare).thenComparing(Comparator.naturalOrder()));
+        for (AudioLibrary.Song song : library.snapshot()) {
+            groups.merge(ARTISTS.equals(category) ? song.artist() : song.album(), 1, Integer::sum);
+        }
+        return groups;
+    }
+
+    private static String groupId(String category, String name) {
+        return (ARTISTS.equals(category) ? ARTIST_PREFIX : ALBUM_PREFIX) + Uri.encode(name);
+    }
+
+    private static MediaItem groupFolder(String id) {
+        boolean artist = id.startsWith(ARTIST_PREFIX);
+        String name = Uri.decode(id.substring((artist ? ARTIST_PREFIX : ALBUM_PREFIX).length()));
+        if (name.isEmpty()) name = artist ? "가수 미상" : "앨범 미상";
+        return folder(id, name, artist ? MediaMetadata.MEDIA_TYPE_ARTIST : MediaMetadata.MEDIA_TYPE_ALBUM);
+    }
+
+    private static MediaItem playlistFolder(AudioLibrary.Playlist list) {
+        return folder(LIST_PREFIX + list.id(), list.name(), MediaMetadata.MEDIA_TYPE_PLAYLIST);
+    }
+
+    private List<MediaItem> searchResults(String query) {
+        List<MediaItem> results = new ArrayList<>();
+        for (AudioLibrary.Playlist list : search.playlists(query)) results.add(playlistFolder(list));
+        results.addAll(items(search.songs(query), false, ""));
+        return results;
+    }
+
+    private static int indexOf(List<AudioLibrary.Song> songs, String id) {
+        for (int index = 0; index < songs.size(); index++) if (songs.get(index).id().equals(id)) return index;
+        return C.INDEX_UNSET;
+    }
+
+    private static MediaItem folder(String id, String title, int type) {
+        return new MediaItem.Builder().setMediaId(id).setMediaMetadata(new MediaMetadata.Builder()
+                .setTitle(title).setIsBrowsable(true).setIsPlayable(false).setMediaType(type).build()).build();
+    }
+
+    private static MediaItem item(AudioLibrary.Song song, boolean playableUri, String mediaId) {
+        MediaMetadata.Builder metadata = new MediaMetadata.Builder().setTitle(song.title()).setArtist(song.artist())
+                .setAlbumTitle(song.album()).setIsBrowsable(false).setIsPlayable(true).setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+                .setArtworkUri(PlaybackArtworkProvider.uri(song));
+        if (song.duration() > 0) metadata.setDurationMs(song.duration());
+        MediaItem.Builder item = new MediaItem.Builder().setMediaId(mediaId).setMediaMetadata(metadata.build());
+        if (playableUri) item.setUri(song.uri()).setMimeType("audio/mpeg");
+        return item.build();
+    }
+
+    private static List<MediaItem> items(List<AudioLibrary.Song> songs, boolean playableUri, String parent) {
+        List<MediaItem> result = new ArrayList<>(songs.size());
+        for (AudioLibrary.Song song : songs) {
+            result.add(item(song, playableUri, parent.isEmpty() ? song.id() : parent + "/" + song.id()));
+        }
+        return result;
+    }
+
+    private static ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> page(List<MediaItem> items, int page,
+            int size, LibraryParams params) {
+        if (page < 0 || size < 1) return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_BAD_VALUE));
+        int start = (int) Math.min((long) page * size, items.size());
+        int end = (int) Math.min((long) start + size, items.size());
+        return Futures.immediateFuture(LibraryResult.ofItemList(items.subList(start, end), params));
+    }
+
+    private static ListenableFuture<MediaSession.MediaItemsWithStartPosition> queue(List<MediaItem> items, int index, long position) {
+        return Futures.immediateFuture(new MediaSession.MediaItemsWithStartPosition(items, index, position));
+    }
+}
