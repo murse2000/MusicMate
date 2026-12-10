@@ -230,7 +230,7 @@ final class UpdateManager {
         AlertDialog dialog = builder.create();
         dialog.setOnShowListener(d -> {
             if (dialog.getButton(AlertDialog.BUTTON_POSITIVE) != null) {
-                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(canInstall && downloaded[0] != null);
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(!canInstall || downloaded[0] != null);
             }
         });
         dialog.show();
