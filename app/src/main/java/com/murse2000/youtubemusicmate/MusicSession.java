@@ -93,7 +93,10 @@ final class MusicSession {
                     .put("folder", folderName).put("customFolder", folder != null)
                     .put("message", message).put("tone", tone).put("progress", progress)
                     .put("aaTheme", preferences.getString("aaTheme", "auto"))
+                    .put("bgEffect", preferences.getString("bgEffect", "none"))
                     .put("lyricsSearching", lyricsSearching)
+                    .put("bulkLyrics", new JSONObject()
+                            .put("running", bulkRunning).put("done", bulkDone).put("total", bulkTotal))
                     .put("busy", job == null ? "" : job.action).put("canceling", job != null && job.cancelled);
             if (track != null) {
                 String cover = track.cover() == null ? "" : "/cover.jpg?v=" + trackRevision;
@@ -154,6 +157,16 @@ final class MusicSession {
     void setAaTheme(String theme) {
         if (theme == null || !AA_THEMES.contains(theme)) return;
         preferences.edit().putString("aaTheme", theme).apply();
+        refresh();
+    }
+
+    private static final java.util.Set<String> BG_EFFECTS = new java.util.HashSet<>(java.util.Arrays.asList(
+            "none", "snow", "rain", "galaxy", "petals", "fireflies",
+            "bubbles", "aurora", "sparkles", "leaves", "confetti"));
+
+    void setBgEffect(String effect) {
+        if (effect == null || !BG_EFFECTS.contains(effect)) return;
+        preferences.edit().putString("bgEffect", effect).apply();
         refresh();
     }
 
@@ -378,18 +391,7 @@ final class MusicSession {
         final MusicEngine.LyricsCandidate chosen = candidate;
         Thread thread = new Thread(() -> {
             try {
-                String plain = chosen.plain();
-                if (plain.isEmpty() && !chosen.synced().isEmpty()) {
-                    plain = chosen.synced().replaceAll("\\[\\d+:\\d+(\\.\\d+)?\\]", "").trim();
-                }
-                MusicEngine.Track edited = new MusicEngine.Track(song.uri().toString(),
-                        song.title(), song.artist(), song.album(),
-                        (int) (song.duration() / 1000), null, "");
-                Uri newUri = engine.retag(song.uri(), edited, plain);
-                AudioLibrary.get(context).updateTags(id, song.title(), song.artist(), song.album(), newUri);
-                if (!chosen.synced().isEmpty()) {
-                    new LyricsStore(context).cacheOnline(id, chosen.synced());
-                }
+                applyCandidate(song, chosen);
                 synchronized (MusicSession.this) {
                     lyricsCandidates = null;
                 }
@@ -400,6 +402,138 @@ final class MusicSession {
                 toast(MusicEngine.describe(e));
             }
         }, "musicmate-apply-lyrics");
+        thread.start();
+    }
+
+    private void applyCandidate(AudioLibrary.Song song, MusicEngine.LyricsCandidate chosen) throws Exception {
+        String plain = chosen.plain();
+        if (plain.isEmpty() && !chosen.synced().isEmpty()) {
+            plain = chosen.synced().replaceAll("\\[\\d+:\\d+(\\.\\d+)?\\]", "").trim();
+        }
+        MusicEngine.Track edited = new MusicEngine.Track(song.uri().toString(),
+                song.title(), song.artist(), song.album(),
+                (int) (song.duration() / 1000), null, "");
+        Uri newUri = engine.retag(song.uri(), edited, plain);
+        AudioLibrary library = AudioLibrary.get(context);
+        library.updateTags(song.id(), song.title(), song.artist(), song.album(), newUri);
+        if (!chosen.synced().isEmpty()) {
+            new LyricsStore(context).cacheOnline(song.id(), chosen.synced());
+        }
+        library.updateLyricsFlags(song.id(), true, !chosen.synced().isEmpty());
+    }
+
+    private volatile boolean bulkRunning;
+    private volatile boolean bulkCancel;
+    private volatile int bulkDone;
+    private volatile int bulkTotal;
+
+    void bulkLyrics() {
+        if (bulkRunning) return;
+        java.util.List<AudioLibrary.Song> targets = new java.util.ArrayList<>();
+        for (AudioLibrary.Song song : AudioLibrary.get(context).snapshot()) {
+            if (!song.synced()) targets.add(song);
+        }
+        if (targets.isEmpty()) {
+            toast("싱크 가사가 모두 있습니다.");
+            return;
+        }
+        bulkRunning = true;
+        bulkCancel = false;
+        bulkDone = 0;
+        bulkTotal = targets.size();
+        main.post(this::refresh);
+        Thread thread = new Thread(() -> {
+            int applied = 0;
+            int failed = 0;
+            for (AudioLibrary.Song song : targets) {
+                if (bulkCancel) break;
+                try {
+                    String clean = cleanTitle(song.title());
+                    java.util.List<MusicEngine.LyricsCandidate> results =
+                            engine.searchLyrics(clean, song.artist(), song.album(), 0);
+                    MusicEngine.LyricsCandidate best = pickBest(results, song);
+                    if (best != null) {
+                        applyCandidate(song, best);
+                        applied++;
+                    } else {
+                        failed++;
+                    }
+                } catch (Exception e) {
+                    failed++;
+                }
+                bulkDone++;
+                main.post(this::refresh);
+                try {
+                    Thread.sleep(250);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+            bulkRunning = false;
+            main.post(this::refresh);
+            toast(bulkCancel ? "가사 찾기를 멈췄습니다. " + applied + "곡 적용됨"
+                    : "가사 찾기 완료: " + applied + "곡 적용, " + failed + "곡 찾지 못함");
+        }, "musicmate-bulk-lyrics");
+        thread.start();
+    }
+
+    void cancelBulkLyrics() {
+        bulkCancel = true;
+    }
+
+    private static String cleanTitle(String title) {
+        String cleaned = title.replaceAll("(?i)\\s*[(\\[][^)\\]]*(official|mv|music video|lyrics?|audio|4k|hd)[^)\\]]*[])]", "");
+        cleaned = cleaned.replaceAll("(?i)\\s*-\\s*(official|mv|lyrics?|audio|video).*$", "");
+        return cleaned.trim().replaceAll("\\s+", " ");
+    }
+
+    private static String normalize(String value) {
+        return value.toLowerCase(java.util.Locale.ROOT)
+                .replaceAll("[^\\p{L}\\p{N} ]", " ").replaceAll("\\s+", " ").trim();
+    }
+
+    private static MusicEngine.LyricsCandidate pickBest(
+            java.util.List<MusicEngine.LyricsCandidate> results, AudioLibrary.Song song) {
+        String clean = normalize(cleanTitle(song.title()));
+        String raw = normalize(song.title());
+        MusicEngine.LyricsCandidate best = null;
+        int bestScore = -1;
+        for (MusicEngine.LyricsCandidate candidate : results) {
+            int score = 0;
+            String candidateTitle = normalize(candidate.title());
+            if (candidateTitle.equals(clean) || candidateTitle.equals(raw)) score += 40;
+            else if (!clean.isEmpty() && (candidateTitle.contains(clean) || clean.contains(candidateTitle))) score += 20;
+            if (!song.artist().isEmpty()
+                    && normalize(candidate.artist()).equals(normalize(song.artist()))) score += 20;
+            if (!song.album().isEmpty()
+                    && normalize(candidate.album()).equals(normalize(song.album()))) score += 10;
+            if (!candidate.synced().isEmpty()) score += 15;
+            if (candidate.duration() > 0 && song.duration() > 0) {
+                long diff = Math.abs(candidate.duration() - song.duration() / 1000);
+                if (diff <= 2) score += 10;
+                else if (diff <= 5) score += 5;
+                else if (diff > 15) score -= 20;
+            }
+            if (score > bestScore) {
+                bestScore = score;
+                best = candidate;
+            }
+        }
+        return bestScore >= 30 ? best : null;
+    }
+
+    void importBackupData(JSONObject data) {
+        Thread thread = new Thread(() -> {
+            try {
+                int[] counts = AudioLibrary.get(context).importBackup(data);
+                toast("백업에서 " + counts[0] + "곡, 플레이리스트 " + counts[1] + "개, 즐겨찾기 "
+                        + counts[2] + "곡을 가져왔습니다.");
+            } catch (Exception e) {
+                Log.w("YoutubeMusicMate", "Import backup failed", e);
+                toast("백업을 가져오지 못했습니다.");
+            }
+        }, "musicmate-import-backup");
         thread.start();
     }
 

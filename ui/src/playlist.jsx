@@ -7,10 +7,10 @@ import { Cover, durationText, send } from './music-ui';
 import { GlassButton } from './vendor/liquid-glass/glass-button';
 
 const filters = [
-  ['all', '전체 곡'], ['playlists', '플레이리스트'], ['favorites', '즐겨찾기'], ['artist', '가수'], ['album', '앨범'],
+  ['all', '전체 곡'], ['playlists', '플레이리스트'], ['favorites', '즐겨찾기'], ['recent', '최근 재생'], ['frequent', '자주 듣는 곡'], ['artist', '가수'], ['album', '앨범'],
 ];
 
-export function Library({ library, playback, savedPlaylist, lyricsCandidates, lyricsSearching }) {
+export function Library({ library, playback, savedPlaylist, lyricsCandidates, lyricsSearching, bulkLyrics }) {
   const [category, setCategory] = useState('all');
   const [detail, setDetail] = useState(null);
   const [editing, setEditing] = useState(null);
@@ -53,7 +53,12 @@ export function Library({ library, playback, savedPlaylist, lyricsCandidates, ly
   const groupedPlaylists = !activeDetail && category === 'playlists';
   const scopedTracks = list ? list.tracks.map((id) => songMap.get(id)).filter(Boolean)
     : activeDetail ? songs.filter((song) => song[detail.type] === detail.id)
-    : category === 'favorites' ? favorites.map((id) => songMap.get(id)).filter(Boolean) : songs;
+    : category === 'favorites' ? favorites.map((id) => songMap.get(id)).filter(Boolean)
+    : category === 'recent' ? songs.filter((song) => song.lastPlayedAt > 0)
+      .slice().sort((a, b) => b.lastPlayedAt - a.lastPlayedAt)
+    : category === 'frequent' ? songs.filter((song) => song.playCount > 0)
+      .slice().sort((a, b) => b.playCount - a.playCount || b.lastPlayedAt - a.lastPlayedAt)
+    : songs;
   const visible = scopedTracks.filter((song) => matchesSong(song, term));
   const scope = list ? `playlist:${list.id}` : activeDetail ? `${detail.type}:${detail.id}` : category;
   const title = list?.name ?? (activeDetail ? detail.id || unknown(detail.type) : '재생목록');
@@ -81,6 +86,21 @@ export function Library({ library, playback, savedPlaylist, lyricsCandidates, ly
         <Search size={18} aria-hidden="true" /><input type="search" aria-label="재생목록 검색" placeholder="재생목록에서 검색"
           value={query} onChange={(event) => setQuery(event.target.value)} />
       </label>}
+      {!activeDetail && songs.some((song) => !song.synced) && (
+        <div className="bulk-lyrics">
+          {bulkLyrics?.running ? <>
+            <progress aria-label="가사 찾기 진행률" max={bulkLyrics.total || 1} value={bulkLyrics.done} />
+            <span>{bulkLyrics.done}/{bulkLyrics.total}곡 가사 찾는 중…</span>
+            <button type="button" className="text-button" onClick={() => send('cancelBulkLyrics')}>중지</button>
+          </> : <button type="button" className="text-button" onClick={() => send('bulkLyrics')}>
+            가사 없는 곡 일괄 찾기 ({songs.filter((song) => !song.synced).length}곡)
+          </button>}
+        </div>
+      )}
+      {!activeDetail && <div className="backup-row">
+        <button type="button" className="text-button" onClick={() => send('exportLibrary')}>백업 내보내기</button>
+        <button type="button" className="text-button" onClick={() => send('importLibrary')}>백업 가져오기</button>
+      </div>}
       {!activeDetail && <button type="button" className="add-playlist" onClick={newPlaylist}>
         <span className="song-icon"><Plus size={18} aria-hidden="true" /></span><span>새 플레이리스트</span>
         <ChevronRight size={17} aria-hidden="true" />
@@ -217,7 +237,10 @@ function SongRow({ song, favorite, active, playing, enabled, allowRemove, play, 
         <span className="row-art"><Cover song={song} className="song-cover" />
           {playing && <span className="playing-marker"><AudioLines size={15} aria-hidden="true" /></span>}
         </span>
-        <span className="song-copy"><strong>{song.title}</strong>
+        <span className="song-copy"><strong>{song.title}
+          {song.synced ? <span className="lyrics-badge synced">싱크</span>
+            : song.lyrics ? <span className="lyrics-badge">가사</span> : null}
+        </strong>
           <small>{[song.artist, song.duration > 0 ? durationText(Math.floor(song.duration / 1000)) : ''].filter(Boolean).join(' · ') || 'MP3'}</small>
         </span>
       </button>

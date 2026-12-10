@@ -18,8 +18,15 @@ public final class PlaybackArtworkProvider extends ContentProvider {
     private AudioLibrary library;
     private TrackDetails details;
 
-    static Uri uri(AudioLibrary.Song song) {
-        return Uri.parse("content://" + BuildConfig.APPLICATION_ID + ".artwork/" + song.id());
+    static Uri uri(Context context, AudioLibrary.Song song) {
+        // 테마/효과를 쿼리에 포함해 차량 화면이 새 아트워크를 다시 불러오게 한다.
+        android.content.SharedPreferences prefs =
+                context.getSharedPreferences("music", Context.MODE_PRIVATE);
+        String theme = prefs.getString("aaTheme", "auto");
+        String effect = prefs.getString("bgEffect", "none");
+        return Uri.parse("content://" + BuildConfig.APPLICATION_ID + ".artwork/" + song.id())
+                .buildUpon().appendQueryParameter("theme", theme == null ? "auto" : theme)
+                .appendQueryParameter("fx", effect == null ? "none" : effect).build();
     }
 
     @Override public boolean onCreate() {

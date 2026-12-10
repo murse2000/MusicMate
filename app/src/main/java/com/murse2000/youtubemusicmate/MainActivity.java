@@ -16,6 +16,7 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import android.widget.Toast;
 
 import androidx.media3.common.util.UnstableApi;
 
@@ -23,10 +24,17 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -38,6 +46,8 @@ public final class MainActivity extends Activity {
     private static final int FOLDER_REQUEST = 1;
     private static final int MP3_REQUEST = 2;
     private static final int LYRICS_REQUEST = 3;
+    private static final int EXPORT_REQUEST = 4;
+    private static final int IMPORT_REQUEST = 5;
 
     private WebView page;
     private AlertDialog exitDialog;
@@ -211,6 +221,10 @@ public final class MainActivity extends Activity {
             importMp3(data);
         } else if (requestCode == LYRICS_REQUEST && data.getData() != null) {
             importLyrics(lyricImportId, data.getData());
+        } else if (requestCode == EXPORT_REQUEST && data.getData() != null) {
+            writeBackup(data.getData());
+        } else if (requestCode == IMPORT_REQUEST && data.getData() != null) {
+            readBackup(data.getData());
         }
     }
 
@@ -283,6 +297,69 @@ public final class MainActivity extends Activity {
         } catch (ActivityNotFoundException e) {
             sendToPage("lyricsImportError", "이 기기에서 가사 파일 선택기를 열 수 없습니다.");
         }
+    }
+
+    private void chooseExport() {
+        String name = "musicmate-backup-"
+                + new SimpleDateFormat("yyyyMMdd", Locale.US).format(new Date()) + ".json";
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("application/json")
+                .putExtra(Intent.EXTRA_TITLE, name)
+                .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        try {
+            startActivityForResult(intent, EXPORT_REQUEST);
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, "이 기기에서 파일 선택기를 열 수 없습니다.", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void chooseImport() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("application/json")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        try {
+            startActivityForResult(intent, IMPORT_REQUEST);
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, "이 기기에서 파일 선택기를 열 수 없습니다.", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void writeBackup(Uri uri) {
+        new Thread(() -> {
+            try {
+                String json = library.backupJson().toString(2);
+                try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+                    if (out == null) throw new IOException("파일을 열 수 없습니다.");
+                    out.write(json.getBytes(StandardCharsets.UTF_8));
+                }
+                runOnUiThread(() -> Toast.makeText(this, "백업을 만들었습니다.", Toast.LENGTH_SHORT).show());
+            } catch (Exception e) {
+                runOnUiThread(() -> Toast.makeText(this, "백업을 만들지 못했습니다.", Toast.LENGTH_SHORT).show());
+            }
+        }, "musicmate-export-backup").start();
+    }
+
+    private void readBackup(Uri uri) {
+        new Thread(() -> {
+            try {
+                ByteArrayOutputStream content = new ByteArrayOutputStream();
+                try (InputStream in = getContentResolver().openInputStream(uri)) {
+                    if (in == null) throw new IOException("파일을 열 수 없습니다.");
+                    byte[] buffer = new byte[8192];
+                    int count;
+                    while ((count = in.read(buffer)) != -1) {
+                        if (content.size() + count > 16 * 1024 * 1024) throw new IOException("백업 파일이 너무 큽니다.");
+                        content.write(buffer, 0, count);
+                    }
+                }
+                JSONObject data = new JSONObject(content.toString(StandardCharsets.UTF_8.name()));
+                session.importBackupData(data);
+            } catch (Exception e) {
+                runOnUiThread(() -> Toast.makeText(this, "백업 파일을 읽을 수 없습니다.", Toast.LENGTH_SHORT).show());
+            }
+        }, "musicmate-import-backup-read").start();
     }
 
     private void importLyrics(String id, Uri uri) {
@@ -365,6 +442,7 @@ public final class MainActivity extends Activity {
                         case "cancelAllDownloads" -> session.cancelAllDownloads();
                         case "clearQueue" -> session.clearQueue();
                         case "setAaTheme" -> session.setAaTheme(data.optString("theme"));
+                        case "setBgEffect" -> session.setBgEffect(data.optString("effect"));
                         case "exitApp" -> finish();
                         case "cancel" -> session.cancel();
                         case "folder" -> chooseFolder();
@@ -401,6 +479,10 @@ public final class MainActivity extends Activity {
                         case "deleteSongFile" -> session.deleteSongFile(data.optString("id"));
                         case "searchLyrics" -> session.searchLyrics(data);
                         case "applyLyrics" -> session.applyLyrics(data);
+                        case "bulkLyrics" -> session.bulkLyrics();
+                        case "cancelBulkLyrics" -> session.cancelBulkLyrics();
+                        case "exportLibrary" -> chooseExport();
+                        case "importLibrary" -> chooseImport();
                         default -> { }
                     }
                 } catch (JSONException e) {

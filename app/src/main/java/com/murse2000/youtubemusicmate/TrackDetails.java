@@ -4,10 +4,12 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.BlurMaskFilter;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.Rect;
 import android.graphics.Shader;
 import android.graphics.Typeface;
@@ -67,17 +69,28 @@ final class TrackDetails {
         return theme != null && THEMES.containsKey(theme) ? theme : "auto";
     }
 
+    private String bgEffect() {
+        SharedPreferences prefs = context.getSharedPreferences("music", Context.MODE_PRIVATE);
+        String effect = prefs.getString("bgEffect", "none");
+        return effect != null && EFFECTS.contains(effect) ? effect : "none";
+    }
+
+    private static final java.util.Set<String> EFFECTS = new java.util.HashSet<>(
+            java.util.Arrays.asList("none", "snow", "rain", "galaxy", "petals", "fireflies",
+                    "bubbles", "aurora", "sparkles", "leaves", "confetti"));
+
     byte[] squareArtwork(AudioLibrary.Song song) {
         String theme = aaTheme();
-        String key = "square:" + theme + ":" + song.id();
+        String effect = bgEffect();
+        String key = "square:" + theme + ":" + effect + ":" + song.id();
         byte[] cached = artwork.get(key);
         if (cached != null) return cached;
-        byte[] result = brandedArtwork(song, theme);
+        byte[] result = brandedArtwork(song, theme, effect);
         artwork.put(key, result);
         return result;
     }
 
-    private byte[] brandedArtwork(AudioLibrary.Song song, String theme) {
+    private byte[] brandedArtwork(AudioLibrary.Song song, String theme, String effect) {
         int[] palette = THEMES.get(theme);
         int size = 640;
         Bitmap out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
@@ -100,7 +113,8 @@ final class TrackDetails {
             } else {
                 drawPosterBackground(canvas, palette, theme);
             }
-            if (theme.equals("christmas")) drawChristmas(canvas, song);
+            if (theme.equals("christmas")) drawGarland(canvas);
+            drawEffect(canvas, song, effect);
             drawBottomGradient(canvas, size);
             if (!theme.equals("christmas")) {
                 TextPaint brand = new TextPaint(Paint.ANTI_ALIAS_FLAG);
@@ -149,14 +163,198 @@ final class TrackDetails {
         canvas.drawCircle(centerX, centerY, 11f, hole);
     }
 
-    private void drawChristmas(Canvas canvas, AudioLibrary.Song song) {
+    private void drawEffect(Canvas canvas, AudioLibrary.Song song, String effect) {
         int size = canvas.getWidth();
-        java.util.Random random = new java.util.Random(song.id().hashCode());
-        Paint snow = new Paint(Paint.ANTI_ALIAS_FLAG);
-        snow.setColor(withAlpha(Color.WHITE, 225));
-        for (int i = 0; i < 46; i++) {
-            canvas.drawCircle(random.nextInt(size), random.nextInt(size), 2f + random.nextInt(4), snow);
+        java.util.Random random = new java.util.Random(song.id().hashCode() * 31L + effect.hashCode());
+        switch (effect) {
+            case "snow": {
+                Paint snow = new Paint(Paint.ANTI_ALIAS_FLAG);
+                snow.setColor(withAlpha(Color.WHITE, 225));
+                for (int i = 0; i < 46; i++) {
+                    canvas.drawCircle(random.nextInt(size), random.nextInt(size), 2f + random.nextInt(4), snow);
+                }
+                break;
+            }
+            case "rain": {
+                Paint rain = new Paint(Paint.ANTI_ALIAS_FLAG);
+                rain.setStrokeWidth(2f);
+                rain.setColor(withAlpha(0xFFCFE8FF, 150));
+                for (int i = 0; i < 90; i++) {
+                    float x = random.nextInt(size);
+                    float y = random.nextInt(size);
+                    float length = 12f + random.nextInt(14);
+                    canvas.drawLine(x, y, x - 4f, y + length, rain);
+                }
+                break;
+            }
+            case "galaxy": {
+                canvas.save();
+                canvas.translate(size / 2f, size / 2f);
+                canvas.rotate(-24f);
+                Paint band = new Paint();
+                band.setShader(new LinearGradient(-size, 0, size, 0,
+                        new int[] { withAlpha(Color.WHITE, 0), withAlpha(Color.WHITE, 70), withAlpha(Color.WHITE, 0) },
+                        new float[] { 0f, 0.5f, 1f }, Shader.TileMode.CLAMP));
+                canvas.drawRect(-size, -90f, size, 90f, band);
+                canvas.restore();
+                Paint star = new Paint(Paint.ANTI_ALIAS_FLAG);
+                for (int i = 0; i < 130; i++) {
+                    float x;
+                    float y;
+                    if (i < 85) {
+                        float t = random.nextFloat();
+                        x = t * size;
+                        y = size * (0.62f - 0.42f * t) + (float) (random.nextGaussian() * 30);
+                    } else {
+                        x = random.nextInt(size);
+                        y = random.nextInt(size);
+                    }
+                    star.setColor(withAlpha(Color.WHITE, 150 + random.nextInt(106)));
+                    canvas.drawCircle(x, y, 1.2f + random.nextFloat() * 2.2f, star);
+                }
+                break;
+            }
+            case "petals": {
+                Paint petal = new Paint(Paint.ANTI_ALIAS_FLAG);
+                petal.setColor(withAlpha(0xFFFFC7D6, 215));
+                for (int i = 0; i < 26; i++) {
+                    float x = random.nextInt(size);
+                    float y = random.nextInt(size);
+                    float w = 10f + random.nextInt(10);
+                    float h = w * 0.62f;
+                    canvas.save();
+                    canvas.translate(x, y);
+                    canvas.rotate(random.nextInt(360));
+                    canvas.drawOval(-w / 2f, -h / 2f, w / 2f, h / 2f, petal);
+                    canvas.restore();
+                }
+                break;
+            }
+            case "fireflies": {
+                Paint glow = new Paint(Paint.ANTI_ALIAS_FLAG);
+                glow.setColor(0xFFE8FF9A);
+                glow.setShadowLayer(12f, 0, 0, 0xFFD8FF7A);
+                for (int i = 0; i < 22; i++) {
+                    float x = random.nextInt(size);
+                    float y = random.nextInt(size);
+                    glow.setAlpha(140 + random.nextInt(116));
+                    canvas.drawCircle(x, y, 2.5f + random.nextFloat() * 1.8f, glow);
+                }
+                break;
+            }
+            case "bubbles": {
+                Paint bubble = new Paint(Paint.ANTI_ALIAS_FLAG);
+                bubble.setStyle(Paint.Style.STROKE);
+                bubble.setStrokeWidth(2f);
+                Paint highlight = new Paint(Paint.ANTI_ALIAS_FLAG);
+                highlight.setColor(withAlpha(Color.WHITE, 200));
+                for (int i = 0; i < 26; i++) {
+                    float x = random.nextInt(size);
+                    float y = random.nextInt(size);
+                    float r = 6f + random.nextFloat() * 15f;
+                    bubble.setColor(withAlpha(Color.WHITE, 120 + random.nextInt(90)));
+                    canvas.drawCircle(x, y, r, bubble);
+                    canvas.drawCircle(x - r * 0.35f, y - r * 0.35f, r * 0.22f, highlight);
+                }
+                break;
+            }
+            case "aurora": {
+                float[][] bands = { { 0.30f, 0xFF7CFFB2, 95 }, { 0.48f, 0xFF4DD0E1, 80 }, { 0.64f, 0xFFB388FF, 70 } };
+                Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+                paint.setMaskFilter(new BlurMaskFilter(28f, BlurMaskFilter.Blur.NORMAL));
+                for (float[] band : bands) {
+                    canvas.save();
+                    canvas.translate(size / 2f, size * band[0]);
+                    canvas.rotate(-16f);
+                    paint.setShader(new LinearGradient(-size, 0, size, 0,
+                            new int[] { withAlpha((int) band[1], 0), withAlpha((int) band[1], (int) band[2]),
+                                    withAlpha((int) band[1], 0) },
+                            new float[] { 0f, 0.5f, 1f }, Shader.TileMode.CLAMP));
+                    canvas.drawOval(-size * 0.75f, -62f, size * 0.75f, 62f, paint);
+                    canvas.restore();
+                }
+                paint.setMaskFilter(null);
+                break;
+            }
+            case "sparkles": {
+                Paint star = new Paint(Paint.ANTI_ALIAS_FLAG);
+                star.setColor(withAlpha(Color.WHITE, 230));
+                for (int i = 0; i < 20; i++) {
+                    float x = random.nextInt(size);
+                    float y = random.nextInt(size);
+                    float r = 7f + random.nextFloat() * 11f;
+                    canvas.save();
+                    canvas.translate(x, y);
+                    canvas.rotate(random.nextInt(90));
+                    Path path = new Path();
+                    path.moveTo(0, -r);
+                    path.lineTo(r * 0.28f, -r * 0.28f);
+                    path.lineTo(r, 0);
+                    path.lineTo(r * 0.28f, r * 0.28f);
+                    path.lineTo(0, r);
+                    path.lineTo(-r * 0.28f, r * 0.28f);
+                    path.lineTo(-r, 0);
+                    path.lineTo(-r * 0.28f, -r * 0.28f);
+                    path.close();
+                    star.setAlpha(150 + random.nextInt(106));
+                    canvas.drawPath(path, star);
+                    canvas.restore();
+                }
+                Paint dot = new Paint(Paint.ANTI_ALIAS_FLAG);
+                dot.setColor(withAlpha(Color.WHITE, 210));
+                for (int i = 0; i < 40; i++) {
+                    canvas.drawCircle(random.nextInt(size), random.nextInt(size), 1.2f + random.nextFloat() * 1.8f, dot);
+                }
+                break;
+            }
+            case "leaves": {
+                int[] leafColors = { 0xFFE08A3C, 0xFFC75B39, 0xFFA86A2C, 0xFFD9A441, 0xFF9C4A2F };
+                Paint leaf = new Paint(Paint.ANTI_ALIAS_FLAG);
+                Paint vein = new Paint(Paint.ANTI_ALIAS_FLAG);
+                vein.setStrokeWidth(1.6f);
+                vein.setColor(withAlpha(0xFF5A3418, 170));
+                for (int i = 0; i < 26; i++) {
+                    float x = random.nextInt(size);
+                    float y = random.nextInt(size);
+                    float w = 13f + random.nextInt(13);
+                    float h = w * 0.6f;
+                    leaf.setColor(withAlpha(leafColors[random.nextInt(leafColors.length)], 220));
+                    canvas.save();
+                    canvas.translate(x, y);
+                    canvas.rotate(random.nextInt(360));
+                    canvas.drawOval(-w / 2f, -h / 2f, w / 2f, h / 2f, leaf);
+                    canvas.drawLine(-w / 2f, 0, w / 2f, 0, vein);
+                    canvas.restore();
+                }
+                break;
+            }
+            case "confetti": {
+                int[] colors = { 0xFFFF5A8A, 0xFFFFD43B, 0xFF4DD0E1, 0xFF8A7CFF, 0xFFFF7A45, 0xFF7EE08A };
+                Paint confetti = new Paint(Paint.ANTI_ALIAS_FLAG);
+                for (int i = 0; i < 60; i++) {
+                    float x = random.nextInt(size);
+                    float y = random.nextInt(size);
+                    confetti.setColor(withAlpha(colors[random.nextInt(colors.length)], 210));
+                    canvas.save();
+                    canvas.translate(x, y);
+                    canvas.rotate(random.nextInt(360));
+                    if (i % 3 == 0) {
+                        canvas.drawCircle(0, 0, 4f, confetti);
+                    } else {
+                        float w = 8f + random.nextInt(9);
+                        canvas.drawRect(-w / 2f, -2.5f, w / 2f, 2.5f, confetti);
+                    }
+                    canvas.restore();
+                }
+                break;
+            }
+            default:
+                break;
         }
+    }
+
+    private void drawGarland(Canvas canvas) {
+        int size = canvas.getWidth();
         int[] bulbColors = { 0xFFFF5A5A, 0xFFFFD43B, 0xFF7EE08A, 0xFF6DB9FF };
         Paint bulb = new Paint(Paint.ANTI_ALIAS_FLAG);
         bulb.setShadowLayer(12f, 0, 0, 0xFFFFE9A8);

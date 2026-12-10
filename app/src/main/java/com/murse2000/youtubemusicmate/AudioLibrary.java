@@ -18,15 +18,18 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executors;
@@ -41,10 +44,13 @@ final class AudioLibrary {
         return instance;
     }
 
-    record Song(String id, Uri uri, String title, String artist, String album, long duration, long addedAt) {
+    record Song(String id, Uri uri, String title, String artist, String album, long duration, long addedAt,
+                boolean lyrics, boolean synced, int playCount, long lastPlayedAt) {
         private JSONObject toJson(boolean includeUri) throws JSONException {
             JSONObject data = new JSONObject().put("id", id).put("title", title).put("artist", artist)
-                    .put("album", album).put("duration", duration);
+                    .put("album", album).put("duration", duration)
+                    .put("lyrics", lyrics).put("synced", synced)
+                    .put("playCount", playCount).put("lastPlayedAt", lastPlayedAt);
             if (includeUri) data.put("uri", uri.toString()).put("addedAt", addedAt);
             return data;
         }
@@ -70,30 +76,111 @@ final class AudioLibrary {
         this.context = context;
         preferences = context.getSharedPreferences("audio_library", Context.MODE_PRIVATE);
         removed = new HashSet<>(preferences.getStringSet("removed", Collections.emptySet()));
+        Map<String, String> idRemap = new HashMap<>();
+        boolean deduped = false;
         try {
             JSONArray data = new JSONArray(preferences.getString("songs", "[]"));
+            Map<String, Song> byUri = new HashMap<>();
             for (int index = 0; index < data.length(); index++) {
                 JSONObject row = data.getJSONObject(index);
                 Song song = new Song(row.getString("id"), Uri.parse(row.getString("uri")), row.getString("title"),
-                        row.optString("artist"), row.optString("album"), row.optLong("duration"), row.optLong("addedAt"));
+                        row.optString("artist"), row.optString("album"), row.optLong("duration"), row.optLong("addedAt"),
+                        row.optBoolean("lyrics"), row.optBoolean("synced"),
+                        row.optInt("playCount"), row.optLong("lastPlayedAt"));
+                Song existing = byUri.get(song.uri().toString());
+                if (existing != null && !existing.id().equals(song.id())) {
+                    // 같은 파일인데 id가 다른 중복 곡을 하나로 합친다 (백업 가져오기 후 생긴 중복 정리).
+                    idRemap.put(song.id(), existing.id());
+                    Song merged = mergeStats(existing, song);
+                    songs.put(existing.id(), merged);
+                    byUri.put(existing.uri().toString(), merged);
+                    deduped = true;
+                    continue;
+                }
                 songs.put(song.id(), song);
+                byUri.put(song.uri().toString(), song);
             }
         } catch (JSONException e) {
             Log.w("AudioLibrary", "Could not read the MP3 library", e);
         }
         try {
-            favorites.addAll(knownIds(new JSONArray(preferences.getString("favorites", "[]"))));
+            favorites.addAll(knownIds(new JSONArray(preferences.getString("favorites", "[]")), idRemap));
             JSONArray lists = new JSONArray(preferences.getString("playlists", "[]"));
             for (int index = 0; index < lists.length(); index++) {
                 JSONObject row = lists.getJSONObject(index);
                 Playlist playlist = new Playlist(row.getString("id"), row.getString("name"),
-                        knownIds(row.optJSONArray("tracks")));
+                        knownIds(row.optJSONArray("tracks"), idRemap));
                 playlists.put(playlist.id(), playlist);
             }
         } catch (JSONException e) {
             Log.w("AudioLibrary", "Could not read playlists", e);
         }
-        if (!preferences.getBoolean("importedDownloads", false)) scanner.execute(this::importExistingDownloads);
+        if (deduped) persist();
+        scanner.execute(() -> {
+            if (!preferences.getBoolean("importedDownloads", false)) importExistingDownloads();
+            scanLyricsFlags();
+        });
+    }
+
+    private void scanLyricsFlags() {
+        java.io.File directory = new java.io.File(context.getNoBackupFilesDir(), "lyrics");
+        String[] files = directory.list();
+        Set<String> cached = new HashSet<>();
+        if (files != null) {
+            for (String file : files) cached.add(file.replaceAll("-(online|local)\\.lrc$", ""));
+        }
+        TrackDetails details = new TrackDetails(context);
+        boolean changed = false;
+        synchronized (this) {
+            for (Song song : new ArrayList<>(songs.values())) {
+                boolean synced = cached.contains(song.id());
+                boolean lyrics = song.lyrics();
+                if (!lyrics) {
+                    try {
+                        lyrics = !details.lyrics(song.uri()).isEmpty();
+                    } catch (RuntimeException ignored) {
+                    }
+                }
+                if (lyrics != song.lyrics() || synced != song.synced()) {
+                    songs.put(song.id(), new Song(song.id(), song.uri(), song.title(), song.artist(),
+                            song.album(), song.duration(), song.addedAt(), lyrics, synced,
+                            song.playCount(), song.lastPlayedAt()));
+                    changed = true;
+                }
+            }
+        }
+        if (changed) persist();
+    }
+
+    synchronized void recordPlay(String id) {
+        Song old = songs.get(id);
+        if (old == null) return;
+        songs.put(id, new Song(id, old.uri(), old.title(), old.artist(), old.album(), old.duration(),
+                old.addedAt(), old.lyrics(), old.synced(), old.playCount() + 1, System.currentTimeMillis()));
+        persist();
+    }
+
+    synchronized void updateLyricsFlags(String id, boolean lyrics, boolean synced) {
+        Song old = songs.get(id);
+        if (old == null || (old.lyrics() == lyrics && old.synced() == synced)) return;
+        songs.put(id, new Song(id, old.uri(), old.title(), old.artist(), old.album(), old.duration(),
+                old.addedAt(), lyrics, synced, old.playCount(), old.lastPlayedAt()));
+        persist();
+    }
+
+    synchronized List<Song> recentlyPlayed() {
+        List<Song> played = new ArrayList<>();
+        for (Song song : songs.values()) if (song.lastPlayedAt() > 0) played.add(song);
+        played.sort(Comparator.comparingLong(Song::lastPlayedAt).reversed());
+        return played.size() <= 50 ? played : new ArrayList<>(played.subList(0, 50));
+    }
+
+    synchronized List<Song> mostPlayed() {
+        List<Song> played = new ArrayList<>();
+        for (Song song : songs.values()) if (song.playCount() > 0) played.add(song);
+        played.sort(Comparator.comparingInt(Song::playCount).reversed()
+                .thenComparing(Comparator.comparingLong(Song::lastPlayedAt).reversed()));
+        return played.size() <= 50 ? played : new ArrayList<>(played.subList(0, 50));
     }
 
     synchronized List<Song> snapshot() { return new ArrayList<>(songs.values()); }
@@ -119,6 +206,8 @@ final class AudioLibrary {
 
     synchronized List<Song> queue(String scope) {
         if (scope.equals("favorites")) return favorites();
+        if (scope.equals("recent")) return recentlyPlayed();
+        if (scope.equals("frequent")) return mostPlayed();
         if (scope.startsWith("playlist:")) return playlistSongs(scope.substring("playlist:".length()));
         List<Song> tracks = snapshot();
         if (scope.startsWith("artist:")) tracks.removeIf(song -> !song.artist().equals(scope.substring(7)));
@@ -151,8 +240,12 @@ final class AudioLibrary {
 
     synchronized void addSaved(MusicEngine.Saved saved, MusicEngine.Track track) {
         String id = id(saved.uri());
+        boolean synced = !saved.timedLyrics().isEmpty();
+        boolean lyrics = synced || saved.summary().contains("일반 가사 포함");
+        Song previous = songs.get(id);
         Song song = new Song(id, saved.uri(), track.title(), track.artist(), track.album(), track.duration() * 1000L,
-                System.currentTimeMillis());
+                System.currentTimeMillis(), lyrics, synced,
+                previous == null ? 0 : previous.playCount(), previous == null ? 0 : previous.lastPlayedAt());
         LinkedHashMap<String, Song> updated = new LinkedHashMap<>();
         updated.put(song.id(), song);
         songs.forEach(updated::putIfAbsent);
@@ -165,7 +258,8 @@ final class AudioLibrary {
     synchronized void updateTags(String id, String title, String artist, String album, Uri uri) {
         Song old = songs.get(id);
         if (old == null) return;
-        songs.put(id, new Song(id, uri, title, artist, album, old.duration(), old.addedAt()));
+        songs.put(id, new Song(id, uri, title, artist, album, old.duration(), old.addedAt(),
+                old.lyrics(), old.synced(), old.playCount(), old.lastPlayedAt()));
         persist();
     }
 
@@ -180,6 +274,137 @@ final class AudioLibrary {
             return new Playlist(key, playlist.name(), tracks);
         });
         persist();
+    }
+
+    synchronized JSONObject backupJson() throws JSONException {
+        JSONArray songRows = new JSONArray();
+        for (Song song : songs.values()) {
+            JSONObject row = song.toJson(true);
+            row.put("fileName", displayName(song.uri()));
+            songRows.put(row);
+        }
+        return new JSONObject()
+                .put("version", 1)
+                .put("exportedAt", System.currentTimeMillis())
+                .put("songs", songRows)
+                .put("playlists", playlistJson())
+                .put("favorites", new JSONArray(favorites));
+    }
+
+    synchronized int[] importBackup(JSONObject root) {
+        int addedSongs = 0;
+        int playlistCount = 0;
+        int favoritesAdded = 0;
+        Map<String, String> idMap = new HashMap<>();
+        JSONArray songRows = root.optJSONArray("songs");
+        boolean mergedAny = false;
+        Map<String, String> byFileName = new HashMap<>();
+        for (Song song : songs.values()) {
+            String name = displayName(song.uri());
+            if (!name.isEmpty() && !"음악".equals(name)) byFileName.putIfAbsent(name, song.id());
+        }
+        if (songRows != null) {
+            for (int i = 0; i < songRows.length(); i++) {
+                JSONObject row = songRows.optJSONObject(i);
+                if (row == null) continue;
+                String oldId = row.optString("id", "");
+                String rowFileName = row.optString("fileName", "");
+                // 같은 기기에서 만든 백업이면 id가 그대로 맞아 중복 없이 통계만 합친다.
+                String existingId = !oldId.isEmpty() && songs.containsKey(oldId) ? oldId
+                        : byFileName.getOrDefault(rowFileName, "");
+                if (!existingId.isEmpty()) {
+                    if (!oldId.isEmpty()) idMap.put(oldId, existingId);
+                    Song current = songs.get(existingId);
+                    Song incoming = new Song(current.id(), current.uri(), current.title(), current.artist(),
+                            current.album(), current.duration(), current.addedAt(),
+                            row.optBoolean("lyrics"), row.optBoolean("synced"),
+                            row.optInt("playCount"), row.optLong("lastPlayedAt"));
+                    Song merged = mergeStats(current, incoming);
+                    if (!merged.equals(current)) {
+                        songs.put(existingId, merged);
+                        mergedAny = true;
+                    }
+                    continue;
+                }
+                Uri uri = resolveBackupUri(row.optString("uri", ""), rowFileName);
+                if (uri == null) continue;
+                String newId = id(uri);
+                if (!oldId.isEmpty()) idMap.put(oldId, newId);
+                if (songs.containsKey(newId)) continue;
+                songs.put(newId, new Song(newId, uri, row.optString("title", "음악"),
+                        row.optString("artist", ""), row.optString("album", ""), row.optLong("duration"),
+                        row.optLong("addedAt", System.currentTimeMillis()),
+                        row.optBoolean("lyrics"), row.optBoolean("synced"),
+                        row.optInt("playCount"), row.optLong("lastPlayedAt")));
+                if (!rowFileName.isEmpty()) byFileName.putIfAbsent(rowFileName, newId);
+                removed.remove(newId);
+                addedSongs++;
+            }
+        }
+        JSONArray lists = root.optJSONArray("playlists");
+        if (lists != null) {
+            for (int i = 0; i < lists.length(); i++) {
+                JSONObject list = lists.optJSONObject(i);
+                if (list == null) continue;
+                String name = list.optString("name", "").trim();
+                if (name.isEmpty()) continue;
+                List<String> mapped = new ArrayList<>();
+                JSONArray tracks = list.optJSONArray("tracks");
+                if (tracks != null) {
+                    for (int j = 0; j < tracks.length(); j++) {
+                        String mappedId = idMap.getOrDefault(tracks.optString(j), tracks.optString(j));
+                        if (songs.containsKey(mappedId) && !mapped.contains(mappedId)) mapped.add(mappedId);
+                    }
+                }
+                if (mapped.isEmpty()) continue;
+                Playlist existing = null;
+                for (Playlist playlist : playlists.values()) {
+                    if (playlist.name().equals(name)) existing = playlist;
+                }
+                if (existing == null) {
+                    String newId = java.util.UUID.randomUUID().toString();
+                    playlists.put(newId, new Playlist(newId, name, Collections.unmodifiableList(mapped)));
+                    playlistCount++;
+                } else {
+                    List<String> merged = new ArrayList<>(existing.tracks());
+                    for (String track : mapped) if (!merged.contains(track)) merged.add(track);
+                    playlists.put(existing.id(), new Playlist(existing.id(), name, Collections.unmodifiableList(merged)));
+                }
+            }
+        }
+        JSONArray favs = root.optJSONArray("favorites");
+        if (favs != null) {
+            for (int i = 0; i < favs.length(); i++) {
+                String mappedId = idMap.getOrDefault(favs.optString(i), favs.optString(i));
+                if (songs.containsKey(mappedId) && favorites.add(mappedId)) favoritesAdded++;
+            }
+        }
+        if (addedSongs > 0 || playlistCount > 0 || favoritesAdded > 0 || mergedAny) persist();
+        return new int[] { addedSongs, playlistCount, favoritesAdded };
+    }
+
+    private Uri resolveBackupUri(String uriText, String fileName) {
+        if (!uriText.isEmpty()) {
+            try {
+                Uri uri = Uri.parse(uriText);
+                try (InputStream in = context.getContentResolver().openInputStream(uri)) {
+                    if (in != null) return uri;
+                }
+            } catch (RuntimeException | java.io.IOException ignored) {
+            }
+        }
+        if (fileName.isEmpty()) return null;
+        try (Cursor cursor = context.getContentResolver().query(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                new String[] { MediaStore.Downloads._ID },
+                MediaStore.Downloads.DISPLAY_NAME + "=? AND " + MediaStore.Downloads.RELATIVE_PATH + "=?",
+                new String[] { fileName, Environment.DIRECTORY_DOWNLOADS + "/YoutubeMusicMate/" }, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                return ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cursor.getLong(0));
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return null;
     }
 
     synchronized void toggleFavorite(String id) {
@@ -217,14 +442,25 @@ final class AudioLibrary {
     }
 
     private List<String> knownIds(JSONArray tracks) {
+        return knownIds(tracks, Collections.emptyMap());
+    }
+
+    private List<String> knownIds(JSONArray tracks, Map<String, String> remap) {
         LinkedHashSet<String> result = new LinkedHashSet<>();
         if (tracks != null) {
             for (int index = 0; index < tracks.length(); index++) {
-                String id = tracks.optString(index);
+                String id = remap.getOrDefault(tracks.optString(index), tracks.optString(index));
                 if (songs.containsKey(id)) result.add(id);
             }
         }
         return Collections.unmodifiableList(new ArrayList<>(result));
+    }
+
+    private static Song mergeStats(Song base, Song other) {
+        return new Song(base.id(), base.uri(), base.title(), base.artist(), base.album(), base.duration(),
+                base.addedAt(), base.lyrics() || other.lyrics(), base.synced() || other.synced(),
+                Math.max(base.playCount(), other.playCount()),
+                Math.max(base.lastPlayedAt(), other.lastPlayedAt()));
     }
 
     private JSONArray playlistJson() throws JSONException {
@@ -320,7 +556,7 @@ final class AudioLibrary {
             if (requireReadable) return null;
             Log.w("AudioLibrary", "Using filename for MP3 metadata", e);
         }
-        return new Song(id(uri), uri, title, artist, album, duration, addedAt);
+        return new Song(id(uri), uri, title, artist, album, duration, addedAt, false, false, 0, 0);
     }
 
     private String displayName(Uri uri) {

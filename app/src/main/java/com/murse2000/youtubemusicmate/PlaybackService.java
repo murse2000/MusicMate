@@ -53,6 +53,8 @@ public final class PlaybackService extends MediaLibraryService {
     private static final String COLLECTION = "playlists";
     private static final String EXPLORE = "explore";
     private static final String RECENT = "recent";
+    private static final String RECENT_PLAYED = "recentPlayed";
+    private static final String TOP_PLAYED = "topPlayed";
     private static final String ARTISTS = "artists";
     private static final String ALBUMS = "albums";
     private static final String LIST_PREFIX = "playlist:";
@@ -64,10 +66,12 @@ public final class PlaybackService extends MediaLibraryService {
     private static final MediaItem COLLECTION_ITEM = folder(COLLECTION, "플레이리스트", MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS);
     private static final MediaItem EXPLORE_ITEM = folder(EXPLORE, "둘러보기", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED);
     private static final MediaItem RECENT_ITEM = folder(RECENT, "최근 추가한 곡", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED);
+    private static final MediaItem RECENT_PLAYED_ITEM = folder(RECENT_PLAYED, "최근 재생", MediaMetadata.MEDIA_TYPE_PLAYLIST);
+    private static final MediaItem TOP_PLAYED_ITEM = folder(TOP_PLAYED, "자주 듣는 곡", MediaMetadata.MEDIA_TYPE_PLAYLIST);
     private static final MediaItem ARTISTS_ITEM = folder(ARTISTS, "가수별", MediaMetadata.MEDIA_TYPE_FOLDER_ARTISTS);
     private static final MediaItem ALBUMS_ITEM = folder(ALBUMS, "앨범별", MediaMetadata.MEDIA_TYPE_FOLDER_ALBUMS);
     private static final List<MediaItem> ROOT_CHILDREN = Arrays.asList(ALL_ITEM, FAVORITES_ITEM, COLLECTION_ITEM, EXPLORE_ITEM);
-    private static final List<MediaItem> EXPLORE_CHILDREN = Arrays.asList(RECENT_ITEM, ARTISTS_ITEM, ALBUMS_ITEM);
+    private static final List<MediaItem> EXPLORE_CHILDREN = Arrays.asList(RECENT_ITEM, RECENT_PLAYED_ITEM, TOP_PLAYED_ITEM, ARTISTS_ITEM, ALBUMS_ITEM);
     private static final SessionCommand ADD_FAVORITE = new SessionCommand("musicmate.addFavorite", Bundle.EMPTY);
     private static final SessionCommand REMOVE_FAVORITE = new SessionCommand("musicmate.removeFavorite", Bundle.EMPTY);
     private static final CommandButton ADD_FAVORITE_BUTTON = new CommandButton.Builder(CommandButton.ICON_HEART_UNFILLED)
@@ -88,8 +92,12 @@ public final class PlaybackService extends MediaLibraryService {
     private ExoPlayer player;
     private SharedPreferences lastPlayback;
     private List<CommandButton> favoriteButtons = Collections.emptyList();
+    private String lastCountedId = "";
     private Set<String> browsedGroups = Collections.emptySet();
     private final Runnable libraryListener = this::libraryChanged;
+    private final SharedPreferences.OnSharedPreferenceChangeListener themeListener = (prefs, key) -> {
+        if ("bgEffect".equals(key) || "aaTheme".equals(key)) refreshArtwork();
+    };
 
     @Override
     public void onCreate() {
@@ -110,7 +118,10 @@ public final class PlaybackService extends MediaLibraryService {
             public void onEvents(Player source, Player.Events events) {
                 if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_IS_PLAYING_CHANGED,
                         Player.EVENT_POSITION_DISCONTINUITY)) rememberPosition();
-                if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) updateFavoriteButton();
+                if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) {
+                    updateFavoriteButton();
+                    recordCurrentPlay();
+                }
                 if (events.containsAny(Player.EVENT_VOLUME_CHANGED, Player.EVENT_REPEAT_MODE_CHANGED,
                         Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)) {
                     lastPlayback.edit().putBoolean("shuffle", player.getShuffleModeEnabled())
@@ -131,6 +142,7 @@ public final class PlaybackService extends MediaLibraryService {
                 .setSessionActivity(sessionActivity)
                 .build();
         library.addListener(libraryListener);
+        getSharedPreferences("music", MODE_PRIVATE).registerOnSharedPreferenceChangeListener(themeListener);
         updateBrowseGroups();
     }
 
@@ -141,6 +153,7 @@ public final class PlaybackService extends MediaLibraryService {
 
     @Override
     public void onDestroy() {
+        getSharedPreferences("music", MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(themeListener);
         library.removeListener(libraryListener);
         rememberPosition();
         session.release();
@@ -158,6 +171,15 @@ public final class PlaybackService extends MediaLibraryService {
         }
     }
 
+    private void recordCurrentPlay() {
+        MediaItem current = player.getCurrentMediaItem();
+        if (current == null) return;
+        String songId = current.mediaId.contains("/") ? trackId(current.mediaId) : current.mediaId;
+        if (library.find(songId) == null || songId.equals(lastCountedId)) return;
+        lastCountedId = songId;
+        library.recordPlay(songId);
+    }
+
     private void libraryChanged() {
         for (int index = player.getMediaItemCount() - 1; index >= 0; index--) {
             if (library.find(player.getMediaItemAt(index).mediaId) == null) player.removeMediaItem(index);
@@ -165,11 +187,40 @@ public final class PlaybackService extends MediaLibraryService {
         session.notifyChildrenChanged(ALL, library.snapshot().size(), null);
         session.notifyChildrenChanged(FAVORITES, library.favorites().size(), null);
         session.notifyChildrenChanged(RECENT, library.recentlyAdded().size(), null);
+        session.notifyChildrenChanged(RECENT_PLAYED, library.recentlyPlayed().size(), null);
+        session.notifyChildrenChanged(TOP_PLAYED, library.mostPlayed().size(), null);
         List<AudioLibrary.Playlist> lists = library.playlists();
         session.notifyChildrenChanged(COLLECTION, lists.size(), null);
         for (AudioLibrary.Playlist list : lists) session.notifyChildrenChanged(LIST_PREFIX + list.id(), list.tracks().size(), null);
         updateBrowseGroups();
         updateFavoriteButton();
+    }
+
+    // 배경 테마/효과가 바뀌면 차량 화면의 목록과 재생 중인 곡 아트워크를 갱신한다.
+    private void refreshArtwork() {
+        if (session == null || player == null) return;
+        session.notifyChildrenChanged(ALL, library.snapshot().size(), null);
+        session.notifyChildrenChanged(FAVORITES, library.favorites().size(), null);
+        session.notifyChildrenChanged(RECENT, library.recentlyAdded().size(), null);
+        session.notifyChildrenChanged(RECENT_PLAYED, library.recentlyPlayed().size(), null);
+        session.notifyChildrenChanged(TOP_PLAYED, library.mostPlayed().size(), null);
+        session.notifyChildrenChanged(EXPLORE, EXPLORE_CHILDREN.size(), null);
+        List<AudioLibrary.Playlist> lists = library.playlists();
+        session.notifyChildrenChanged(COLLECTION, lists.size(), null);
+        for (AudioLibrary.Playlist list : lists) {
+            session.notifyChildrenChanged(LIST_PREFIX + list.id(), list.tracks().size(), null);
+        }
+        updateBrowseGroups();
+        MediaItem current = player.getCurrentMediaItem();
+        if (current == null) return;
+        String songId = current.mediaId.contains("/") ? trackId(current.mediaId) : current.mediaId;
+        AudioLibrary.Song song = library.find(songId);
+        if (song == null) return;
+        int index = player.getCurrentMediaItemIndex();
+        long position = player.getCurrentPosition();
+        boolean hasUri = current.localConfiguration != null && current.localConfiguration.uri != null;
+        player.replaceMediaItem(index, item(song, hasUri, current.mediaId));
+        if (position > 0) player.seekTo(index, position);
     }
 
     private void updateBrowseGroups() {
@@ -415,13 +466,17 @@ public final class PlaybackService extends MediaLibraryService {
     private static String trackId(String id) { return id.substring(id.indexOf('/') + 1); }
 
     private static boolean isScopedQueue(String id) {
-        return !id.contains("/") && (FAVORITES.equals(id) || RECENT.equals(id) || id.startsWith(LIST_PREFIX) || isGroup(id));
+        return !id.contains("/") && (FAVORITES.equals(id) || RECENT.equals(id) || RECENT_PLAYED.equals(id)
+                || TOP_PLAYED.equals(id) || id.startsWith(LIST_PREFIX) || isGroup(id));
     }
 
     private static boolean isGroup(String id) { return id.startsWith(ARTIST_PREFIX) || id.startsWith(ALBUM_PREFIX); }
 
     private List<AudioLibrary.Song> browseQueue(String scope) {
-        return RECENT.equals(scope) ? library.recentlyAdded() : library.queue(isGroup(scope) ? Uri.decode(scope) : scope);
+        if (RECENT.equals(scope)) return library.recentlyAdded();
+        if (RECENT_PLAYED.equals(scope)) return library.recentlyPlayed();
+        if (TOP_PLAYED.equals(scope)) return library.mostPlayed();
+        return library.queue(isGroup(scope) ? Uri.decode(scope) : scope);
     }
 
     private Map<String, Integer> groupNames(String category) {
@@ -443,13 +498,13 @@ public final class PlaybackService extends MediaLibraryService {
         String name = Uri.decode(id.substring((artist ? ARTIST_PREFIX : ALBUM_PREFIX).length()));
         if (name.isEmpty()) name = artist ? "가수 미상" : "앨범 미상";
         List<AudioLibrary.Song> songs = browseQueue(id);
-        Uri artwork = songs.isEmpty() ? null : PlaybackArtworkProvider.uri(songs.get(0));
+        Uri artwork = songs.isEmpty() ? null : PlaybackArtworkProvider.uri(this, songs.get(0));
         return folder(id, name, artist ? MediaMetadata.MEDIA_TYPE_ARTIST : MediaMetadata.MEDIA_TYPE_ALBUM, artwork);
     }
 
     private MediaItem playlistFolder(AudioLibrary.Playlist list) {
         List<AudioLibrary.Song> songs = library.playlistSongs(list.id());
-        Uri artwork = songs.isEmpty() ? null : PlaybackArtworkProvider.uri(songs.get(0));
+        Uri artwork = songs.isEmpty() ? null : PlaybackArtworkProvider.uri(this, songs.get(0));
         return folder(LIST_PREFIX + list.id(), list.name(), MediaMetadata.MEDIA_TYPE_PLAYLIST, artwork);
     }
 
@@ -476,17 +531,17 @@ public final class PlaybackService extends MediaLibraryService {
         return new MediaItem.Builder().setMediaId(id).setMediaMetadata(metadata.build()).build();
     }
 
-    private static MediaItem item(AudioLibrary.Song song, boolean playableUri, String mediaId) {
+    private MediaItem item(AudioLibrary.Song song, boolean playableUri, String mediaId) {
         MediaMetadata.Builder metadata = new MediaMetadata.Builder().setTitle(song.title()).setArtist(song.artist())
                 .setAlbumTitle(song.album()).setIsBrowsable(false).setIsPlayable(true).setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
-                .setArtworkUri(PlaybackArtworkProvider.uri(song));
+                .setArtworkUri(PlaybackArtworkProvider.uri(this, song));
         if (song.duration() > 0) metadata.setDurationMs(song.duration());
         MediaItem.Builder item = new MediaItem.Builder().setMediaId(mediaId).setMediaMetadata(metadata.build());
         if (playableUri) item.setUri(song.uri()).setMimeType("audio/mpeg");
         return item.build();
     }
 
-    private static List<MediaItem> items(List<AudioLibrary.Song> songs, boolean playableUri, String parent) {
+    private List<MediaItem> items(List<AudioLibrary.Song> songs, boolean playableUri, String parent) {
         List<MediaItem> result = new ArrayList<>(songs.size());
         for (AudioLibrary.Song song : songs) {
             result.add(item(song, playableUri, parent.isEmpty() ? song.id() : parent + "/" + song.id()));

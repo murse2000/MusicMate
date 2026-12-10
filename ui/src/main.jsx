@@ -49,28 +49,102 @@ function App() {
   useEffect(() => { window.scrollTo(0, 0); }, [tab]);
 
   useEffect(() => {
-    const xmas = download.state.aaTheme === 'christmas';
-    document.body.classList.toggle('xmas-theme', xmas);
-    const layer = document.getElementById('xmas-layer');
+    document.body.classList.toggle('xmas-theme', download.state.aaTheme === 'christmas');
+    const effect = download.state.bgEffect || 'none';
+    const layer = document.getElementById('fx-layer');
     if (!layer) return;
-    if (xmas && layer.childElementCount === 0) {
+    layer.replaceChildren();
+    layer.className = `fx-layer fx-${effect}`;
+    if (effect === 'none') return;
+    const make = (cls, style, text) => {
+      const el = document.createElement('span');
+      el.className = cls;
+      if (text) el.textContent = text;
+      Object.assign(el.style, style);
+      layer.appendChild(el);
+    };
+    if (effect === 'snow') {
       for (let i = 0; i < 36; i++) {
-        const snow = document.createElement('span');
         const size = 3 + Math.random() * 5;
-        snow.style.width = `${size}px`;
-        snow.style.height = `${size}px`;
-        snow.style.left = `${Math.random() * 100}%`;
-        snow.style.animationDuration = `${6 + Math.random() * 6}s`;
-        snow.style.animationDelay = `${-Math.random() * 10}s`;
-        layer.appendChild(snow);
+        make('snow', { width: `${size}px`, height: `${size}px`, left: `${Math.random() * 100}%`,
+          animationDuration: `${6 + Math.random() * 6}s`, animationDelay: `${-Math.random() * 10}s` });
+      }
+    } else if (effect === 'rain') {
+      for (let i = 0; i < 70; i++) {
+        make('rain', { height: `${12 + Math.random() * 12}px`, left: `${Math.random() * 100}%`,
+          animationDuration: `${0.55 + Math.random() * 0.45}s`, animationDelay: `${-Math.random() * 2}s`,
+          opacity: `${0.35 + Math.random() * 0.4}` });
+      }
+    } else if (effect === 'galaxy') {
+      const band = document.createElement('div');
+      band.className = 'galaxyband';
+      layer.appendChild(band);
+      for (let i = 0; i < 110; i++) {
+        const inBand = i < 70;
+        const t = Math.random();
+        const x = inBand ? t * 100 : Math.random() * 100;
+        const y = inBand ? 62 - 42 * t + (Math.random() - 0.5) * 14 : Math.random() * 90;
+        const size = 1.5 + Math.random() * 2.2;
+        make('star', { width: `${size}px`, height: `${size}px`, left: `${x}%`, top: `${y}%`,
+          animationDuration: `${1.2 + Math.random() * 2.2}s`, animationDelay: `${-Math.random() * 3}s` });
+      }
+    } else if (effect === 'petals') {
+      for (let i = 0; i < 22; i++) {
+        const size = 8 + Math.random() * 7;
+        make('petal', { width: `${size}px`, height: `${size * 0.62}px`, left: `${Math.random() * 100}%`,
+          animationDuration: `${7 + Math.random() * 5}s`, animationDelay: `${-Math.random() * 10}s`,
+          opacity: `${0.55 + Math.random() * 0.35}` });
+      }
+    } else if (effect === 'fireflies') {
+      for (let i = 0; i < 18; i++) {
+        const size = 4 + Math.random() * 3;
+        make('firefly', { width: `${size}px`, height: `${size}px`, left: `${Math.random() * 96}%`,
+          top: `${12 + Math.random() * 72}%`, animationDuration: `${2.4 + Math.random() * 2.1}s`,
+          animationDelay: `${-Math.random() * 4}s` });
+      }
+    } else if (effect === 'bubbles') {
+      for (let i = 0; i < 24; i++) {
+        const size = 10 + Math.random() * 22;
+        make('bubble', { width: `${size}px`, height: `${size}px`, left: `${Math.random() * 96}%`,
+          animationDuration: `${7 + Math.random() * 6}s`, animationDelay: `${-Math.random() * 12}s`,
+          opacity: `${0.5 + Math.random() * 0.4}` });
+      }
+    } else if (effect === 'aurora') {
+      for (let i = 0; i < 3; i++) {
+        const band = document.createElement('div');
+        band.className = 'aurora-band';
+        band.style.top = `${10 + i * 16}%`;
+        band.style.animationDelay = `${-i * 2.2}s`;
+        layer.appendChild(band);
+      }
+    } else if (effect === 'sparkles') {
+      for (let i = 0; i < 22; i++) {
+        make('sparkle', { left: `${Math.random() * 97}%`, top: `${Math.random() * 92}%`,
+          fontSize: `${12 + Math.random() * 14}px`, animationDelay: `${-Math.random() * 1.6}s` }, '✦');
+      }
+    } else if (effect === 'leaves') {
+      const colors = ['#e08a3c', '#c75b39', '#a86a2c', '#d9a441', '#9c4a2f'];
+      for (let i = 0; i < 24; i++) {
+        const size = 10 + Math.random() * 10;
+        make('leaf', { width: `${size}px`, height: `${size * 0.6}px`, left: `${Math.random() * 100}%`,
+          background: colors[Math.floor(Math.random() * colors.length)],
+          animationDuration: `${8 + Math.random() * 6}s`, animationDelay: `${-Math.random() * 12}s`,
+          opacity: `${0.75 + Math.random() * 0.25}` });
+      }
+    } else if (effect === 'confetti') {
+      const colors = ['#ff5a8a', '#ffd43b', '#4dd0e1', '#8a7cff', '#ff7a45', '#7ee08a'];
+      for (let i = 0; i < 36; i++) {
+        make('confetti', { width: `${7 + Math.random() * 7}px`, height: `${5 + Math.random() * 4}px`,
+          left: `${Math.random() * 100}%`, background: colors[Math.floor(Math.random() * colors.length)],
+          borderRadius: i % 3 === 0 ? '50%' : '2px',
+          animationDuration: `${3 + Math.random() * 3}s`, animationDelay: `${-Math.random() * 6}s` });
       }
     }
-    if (!xmas) layer.replaceChildren();
-  }, [download.state.aaTheme]);
+  }, [download.state.aaTheme, download.state.bgEffect]);
 
   return (
     <div className={`app-frame ${tab}-frame`} data-glass-backdrop>
-      <div id="xmas-layer" className="xmas-layer" aria-hidden="true" />
+      <div id="fx-layer" className="fx-layer" aria-hidden="true" />
       <div className="wallpaper" style={{ backgroundImage: `url(${recordArt})` }} aria-hidden="true" />
       <div className="wallpaper-shade" aria-hidden="true" />
       <main className="layout">
@@ -80,7 +154,8 @@ function App() {
         </header>
         {tab === 'home' && <Player library={library} playback={playback} lyrics={lyrics} navigate={setTab} />}
         <div hidden={tab !== 'playlist'}><Library library={library} playback={playback} savedPlaylist={savedPlaylist}
-          lyricsCandidates={download.state.lyricsCandidates} lyricsSearching={download.state.lyricsSearching} /></div>
+          lyricsCandidates={download.state.lyricsCandidates} lyricsSearching={download.state.lyricsSearching}
+          bulkLyrics={download.state.bulkLyrics} /></div>
         <DownloadScreen download={download} active={tab === 'download'} />
       </main>
       {exitShow && (

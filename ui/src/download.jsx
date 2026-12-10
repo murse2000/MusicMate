@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Check, ChevronRight, Clipboard, Download, FolderOpen, Link2, Music2, Play, Search } from 'lucide-react';
+import { Ban, Bug, Check, ChevronRight, CircleDashed, Clipboard, CloudRain, Download, Flower2, FolderOpen, Leaf, Link2, Music2, Orbit, PartyPopper, Play, Search, Snowflake, Sparkles, Waves } from 'lucide-react';
 import { GlassButton } from './vendor/liquid-glass/glass-button';
 import { GlassCard } from './vendor/liquid-glass/glass-card';
 import { durationText, send } from './music-ui';
@@ -16,6 +16,19 @@ const AA_THEMES = [
   { key: 'lavender', label: '라벤더', c1: '#8d7fc0', c2: '#2d2547' },
   { key: 'mustard', label: '머스타드', c1: '#cfa83a', c2: '#3f300b' },
   { key: 'christmas', label: '크리스마스', c1: '#2e6b4f', c2: '#0e2920' },
+];
+const BG_EFFECTS = [
+  { key: 'none', label: '없음', icon: Ban },
+  { key: 'snow', label: '눈', icon: Snowflake },
+  { key: 'rain', label: '비', icon: CloudRain },
+  { key: 'galaxy', label: '은하수', icon: Orbit },
+  { key: 'petals', label: '벚꽃잎', icon: Flower2 },
+  { key: 'fireflies', label: '반딧불이', icon: Bug },
+  { key: 'bubbles', label: '거품', icon: CircleDashed },
+  { key: 'aurora', label: '오로라', icon: Waves },
+  { key: 'sparkles', label: '반짝이', icon: Sparkles },
+  { key: 'leaves', label: '낙엽', icon: Leaf },
+  { key: 'confetti', label: '컨페티', icon: PartyPopper },
 ];
 
 export function useDownload() {
@@ -248,7 +261,7 @@ export function DownloadScreen({ download, active }) {
 
         <section className="panel theme-panel" aria-labelledby="theme-heading">
           <h2 id="theme-heading" className="section-label">차량 화면 배경색</h2>
-          <p className="theme-hint">Android Auto 재생 화면의 아트워크 배경에 적용됩니다. 크리스마스는 눈과 장식이 함께 표시됩니다.</p>
+          <p className="theme-hint">Android Auto 재생 화면의 아트워크 배경에 적용됩니다. 크리스마스 테마는 전구 장식이 함께 표시됩니다.</p>
           <div className="theme-swatches">
             {AA_THEMES.map((theme) => (
               <button key={theme.key} type="button"
@@ -259,6 +272,21 @@ export function DownloadScreen({ download, active }) {
                 <span>{theme.label}</span>
               </button>
             ))}
+          </div>
+          <h3 className="theme-sub">배경 효과</h3>
+          <p className="theme-hint">휴대전화 화면 배경과 차량 아트워크에 적용됩니다.</p>
+          <div className="effect-chips">
+            {BG_EFFECTS.map((fx) => {
+              const Icon = fx.icon;
+              return (
+                <button key={fx.key} type="button"
+                  className={`effect-chip ${state.bgEffect === fx.key ? 'selected' : ''}`}
+                  aria-pressed={state.bgEffect === fx.key}
+                  onClick={() => send('setBgEffect', { effect: fx.key })}>
+                  <Icon size={14} aria-hidden="true" /> {fx.label}
+                </button>
+              );
+            })}
           </div>
         </section>
 
