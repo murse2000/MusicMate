@@ -87,6 +87,7 @@ public final class MainActivity extends Activity {
         if (android.os.Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
         setContentView(frame);
         session.attach(this::display);
+        UpdateManager.checkOnLaunch(this);
         if (savedInstanceState == null) handleIntent(getIntent());
         if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
             WebView.setWebContentsDebuggingEnabled(true);
