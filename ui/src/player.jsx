@@ -109,12 +109,12 @@ export function Player({ library, playback, lyrics, navigate }) {
     if (!el) return;
     const text = el.firstElementChild?.textContent || '';
     if (el.dataset.mqText === text) return;
+    const box = el.parentElement;
+    if (!box || !box.clientWidth || !el.scrollWidth) return;
     el.dataset.mqText = text;
     el.classList.remove('mq-on');
     el.style.animationDuration = '';
-    const box = el.parentElement;
-    if (!box) return;
-    const contentW = el.scrollWidth / 2;
+    const contentW = el.scrollWidth;
     if (contentW > box.clientWidth + 4) {
       el.style.animationDuration = `${Math.max(3, contentW / 45).toFixed(1)}s`;
       el.classList.add('mq-on');
