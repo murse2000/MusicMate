@@ -434,6 +434,7 @@ body.xmas-theme .app-frame::after {
 }
 .player-queue button[aria-current='true'] { color: #ffbed6; background: #a44d722e; }
 .player-queue svg { flex: none; }
+.player-queue li > button span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .player-queue li { display: flex; align-items: center; gap: 2px; }
 .player-queue li > button { flex: 1; min-width: 0; }
 .queue-drag { touch-action: none; cursor: grab; width: 38px; min-height: 44px; padding: 0; justify-content: center; flex: none; }
