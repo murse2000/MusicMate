@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Download, GripVertical, Heart, ListMusic, ListPlus, MicVocal, Music2, Pause, Play, Plus, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Volume1, Volume2, X } from 'lucide-react';
+import { Check, Download, Heart, ListMusic, ListPlus, Menu, MicVocal, Music2, Pause, Play, Plus, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Volume1, Volume2, X } from 'lucide-react';
 import { Cover, durationText, send } from './music-ui';
 import { CoverLyrics, Lyrics } from './lyrics';
 import { parseLrc } from './lrc';
@@ -104,6 +104,23 @@ export function Player({ library, playback, lyrics, navigate }) {
     return undefined;
   }
 
+  // 제목만 길면 한 방향으로 계속 흘려 보여준다. 가수와 재생시간은 고정 열에 둔다 (내용이 바뀐 행만 측정한다).
+  function measureMarquee(el) {
+    if (!el) return;
+    const text = el.firstElementChild?.textContent || '';
+    if (el.dataset.mqText === text) return;
+    el.dataset.mqText = text;
+    el.classList.remove('mq-on');
+    el.style.animationDuration = '';
+    const box = el.parentElement;
+    if (!box) return;
+    const contentW = el.scrollWidth / 2;
+    if (contentW > box.clientWidth + 4) {
+      el.style.animationDuration = `${Math.max(3, contentW / 45).toFixed(1)}s`;
+      el.classList.add('mq-on');
+    }
+  }
+
   function toggleLyrics() {
     if (current && hasTimed) {
       setShowTimed(!showTimed);
@@ -188,19 +205,19 @@ export function Player({ library, playback, lyrics, navigate }) {
         {panel === 'queue' ? <ol className="player-queue" ref={queueListRef}>{queue.map((entry, position) => (
             <li key={`${entry.song.id}-${entry.index}`} className={drag?.from === position ? 'dragging' : undefined}
               style={queueRowStyle(position)}>
-              <button type="button" aria-current={entry.song.id === current?.id || undefined} onClick={() =>
+              {actualQueue && <button type="button" className="queue-drag" aria-label={`${entry.song.title} 드래그하여 순서 변경`}
+                onPointerDown={(event) => startQueueDrag(event, entry, position)}
+                onPointerMove={moveQueueDrag} onPointerUp={endQueueDrag} onPointerCancel={endQueueDrag}>
+                <Menu size={18} aria-hidden="true" />
+              </button>}
+              <button type="button" className="queue-jump" aria-current={entry.song.id === current?.id || undefined} onClick={() =>
                 actualQueue ? send('playJump', { id: entry.song.id }) : send('playTrack', { id: entry.song.id })}>
-                <Music2 size={17} aria-hidden="true" /><span>{entry.song.title}</span>
+                <span className="queue-line"><span className="queue-marquee" ref={measureMarquee}><span>{entry.song.title}</span><span aria-hidden="true">{entry.song.title}</span></span></span>
+                <span className="queue-artist">{entry.song.artist || '가수 미상'}</span>
+                {entry.song.duration > 0 && <span className="queue-duration">{durationText(Math.floor(entry.song.duration / 1000))}</span>}
               </button>
-              {actualQueue && <>
-                <button type="button" className="queue-drag" aria-label={`${entry.song.title} 드래그하여 순서 변경`}
-                  onPointerDown={(event) => startQueueDrag(event, entry, position)}
-                  onPointerMove={moveQueueDrag} onPointerUp={endQueueDrag} onPointerCancel={endQueueDrag}>
-                  <GripVertical size={17} aria-hidden="true" />
-                </button>
-                <button type="button" className="queue-remove" aria-label={`${entry.song.title} 대기열에서 제거`}
-                  onClick={() => send('queueRemove', { index: entry.index })}><X size={16} aria-hidden="true" /></button>
-              </>}
+              {actualQueue && <button type="button" className="queue-remove" aria-label={`${entry.song.title} 대기열에서 제거`}
+                onClick={() => send('queueRemove', { index: entry.index })}><X size={16} aria-hidden="true" /></button>}
             </li>
           ))}</ol> : library.playlists.length ? <ul className="player-queue">{library.playlists.map((list) => {
             const added = list.tracks.includes(song?.id);

@@ -10,7 +10,7 @@ const filters = [
   ['all', '전체 곡'], ['playlists', '플레이리스트'], ['favorites', '즐겨찾기'], ['recent', '최근 재생'], ['frequent', '자주 듣는 곡'], ['artist', '가수'], ['album', '앨범'],
 ];
 
-export function Library({ library, playback, savedPlaylist, lyricsCandidates, lyricsSearching, bulkLyrics, lyricsFailed }) {
+export function Library({ library, playback, savedPlaylist, lyricsCandidates, lyricsSearching, bulkLyrics }) {
   const [category, setCategory] = useState('all');
   const [detail, setDetail] = useState(null);
   const [editing, setEditing] = useState(null);
@@ -59,7 +59,6 @@ export function Library({ library, playback, savedPlaylist, lyricsCandidates, ly
     : category === 'frequent' ? songs.filter((song) => song.playCount > 0)
       .slice().sort((a, b) => b.playCount - a.playCount || b.lastPlayedAt - a.lastPlayedAt)
     : songs;
-  const failedSongs = (lyricsFailed || []).map((id) => songMap.get(id)).filter((song) => song && !song.synced);
   const visible = scopedTracks.filter((song) => matchesSong(song, term));
   const scope = list ? `playlist:${list.id}` : activeDetail ? `${detail.type}:${detail.id}` : category;
   const title = list?.name ?? (activeDetail ? detail.id || unknown(detail.type) : '재생목록');
@@ -97,26 +96,6 @@ export function Library({ library, playback, savedPlaylist, lyricsCandidates, ly
             가사 없는 곡 일괄 찾기 ({songs.filter((song) => !song.synced).length}곡)
           </button>}
         </div>
-      )}
-      {!activeDetail && failedSongs.length > 0 && (
-        <section className="panel lyrics-failed" aria-label="가사를 찾지 못한 곡">
-          <div className="lyrics-failed-head">
-            <h2>가사를 찾지 못한 곡 {failedSongs.length}곡</h2>
-            <button type="button" className="text-button" onClick={() => send('clearLyricsFailed')}>목록 비우기</button>
-          </div>
-          <ul>{failedSongs.map((song) => (
-            <li key={song.id}>
-              <span className="song-copy"><strong>{song.title}</strong>
-                <small>{song.artist || '가수 미상'}</small></span>
-              <button type="button" className="text-button" disabled={lyricsSearching}
-                onClick={() => {
-                  const target = { id: song.id, title: song.title, artist: song.artist || '', album: song.album || '' };
-                  setTagEdit(target);
-                  send('searchLyrics', target);
-                }}>직접 찾기</button>
-            </li>
-          ))}</ul>
-        </section>
       )}
       {!activeDetail && <div className="backup-row">
         <button type="button" className="text-button" onClick={() => send('exportLibrary')}>백업 내보내기</button>
