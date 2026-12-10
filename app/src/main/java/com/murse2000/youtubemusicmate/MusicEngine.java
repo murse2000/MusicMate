@@ -140,6 +140,13 @@ final class MusicEngine {
             // 믹스(RD...) 링크는 watch 형식을 그대로 조회해야 한다.
             return "https://www.youtube.com/watch?v=" + video + "&list=" + list;
         }
+        if (list.startsWith("RD") && list.length() > 2) {
+            // playlist?list=RD... 형식의 믹스는 시드 영상 없이 조회할 수 없다.
+            String seed = list.substring(2);
+            if (VIDEO_ID.matcher(seed).matches()) {
+                return "https://www.youtube.com/watch?v=" + seed + "&list=" + list;
+            }
+        }
         return "https://www.youtube.com/playlist?list=" + list;
     }
 
@@ -166,7 +173,14 @@ final class MusicEngine {
         request.addOption("--skip-download");
         request.addOption("--ignore-no-formats-error");
         request.addOption("--playlist-end", "200");
-        String raw = downloader.execute(request, UUID.randomUUID().toString(), false, null).getOut();
+        String raw;
+        try {
+            raw = downloader.execute(request, UUID.randomUUID().toString(), false, null).getOut();
+        } catch (Exception first) {
+            // 네트워크가 잠깐 흔들리는 경우 재생목록 조회를 한 번 더 시도한다.
+            checkCancellation();
+            raw = downloader.execute(request, UUID.randomUUID().toString(), false, null).getOut();
+        }
         checkCancellation();
         JSONObject info = new JSONObject(raw);
         org.json.JSONArray entries = info.optJSONArray("entries");

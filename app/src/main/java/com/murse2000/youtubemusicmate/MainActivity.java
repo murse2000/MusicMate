@@ -58,6 +58,7 @@ public final class MainActivity extends Activity {
     private LyricsStore lyricsStore;
     private final ExecutorService detailWorker = Executors.newFixedThreadPool(2);
     private final Runnable libraryListener = this::displayLibrary;
+    private final java.util.function.Consumer<JSONObject> sessionListener = this::display;
     private boolean ready;
     private String requestedTab;
     private String lyricImportId = "";
@@ -107,7 +108,7 @@ public final class MainActivity extends Activity {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                     android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::handleBackPressed);
         }
-        session.attach(this::display);
+        session.attach(sessionListener);
         UpdateManager.checkOnLaunch(this);
         if (savedInstanceState == null) handleIntent(getIntent());
         if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
@@ -392,6 +393,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        session.attach(sessionListener);
         playback.setVisible(true);
     }
 
@@ -403,7 +405,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        session.detach();
+        session.detach(sessionListener);
         library.removeListener(libraryListener);
         playback.close();
         detailWorker.shutdownNow();
@@ -461,6 +463,8 @@ public final class MainActivity extends Activity {
                         case "playNext" -> playback.step(true);
                         case "seek" -> playback.seek(data.optLong("position"));
                         case "playJump" -> playback.jump(data.optString("id"));
+                        case "queueRemove" -> playback.removeFromQueue(data.optInt("index", -1));
+                        case "queueMove" -> playback.moveInQueue(data.optInt("from", -1), data.optInt("to", -1));
                         case "playRepeat" -> playback.repeat();
                         case "playShuffle" -> playback.shuffle();
                         case "playVolume" -> playback.setVolume(data.optDouble("volume", 1));
@@ -481,6 +485,7 @@ public final class MainActivity extends Activity {
                         case "applyLyrics" -> session.applyLyrics(data);
                         case "bulkLyrics" -> session.bulkLyrics();
                         case "cancelBulkLyrics" -> session.cancelBulkLyrics();
+                        case "clearLyricsFailed" -> session.clearLyricsFailed();
                         case "exportLibrary" -> chooseExport();
                         case "importLibrary" -> chooseImport();
                         default -> { }

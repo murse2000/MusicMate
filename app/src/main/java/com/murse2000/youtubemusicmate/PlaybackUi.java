@@ -141,6 +141,17 @@ final class PlaybackUi {
         }
     }
 
+    void removeFromQueue(int index) {
+        if (player != null && index >= 0 && index < player.getMediaItemCount()) player.removeMediaItem(index);
+    }
+
+    void moveInQueue(int from, int to) {
+        if (player == null) return;
+        int count = player.getMediaItemCount();
+        if (from < 0 || to < 0 || from >= count || to >= count || from == to) return;
+        player.moveMediaItem(from, to);
+    }
+
     void setVolume(double value) { if (player != null) player.setVolume((float) Math.max(0, Math.min(1, value))); }
     void shuffle() { if (player != null) player.setShuffleModeEnabled(!player.getShuffleModeEnabled()); }
 

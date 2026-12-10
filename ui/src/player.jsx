@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Download, Heart, ListMusic, ListPlus, MicVocal, Music2, Pause, Play, Plus, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Volume1, Volume2 } from 'lucide-react';
+import { Check, Download, GripVertical, Heart, ListMusic, ListPlus, MicVocal, Music2, Pause, Play, Plus, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Volume1, Volume2, X } from 'lucide-react';
 import { Cover, durationText, send } from './music-ui';
 import { CoverLyrics, Lyrics } from './lyrics';
 import { parseLrc } from './lrc';
@@ -7,13 +7,18 @@ import { parseLrc } from './lrc';
 export function Player({ library, playback, lyrics, navigate }) {
   const [panel, setPanel] = useState('');
   const [showTimed, setShowTimed] = useState(true);
+  const [drag, setDrag] = useState(null);
+  const dragRef = useRef(null);
+  const queueListRef = useRef(null);
   const section = useRef(null);
   const { songs, favorites } = library;
   const current = songs.find((song) => song.id === playback.id);
   const previous = songs.find((song) => song.id === playback.lastId);
   const song = current || previous || songs[0];
   const actualQueue = Boolean(current && playback.queue?.length);
-  const queue = actualQueue ? playback.queue.map((id) => songs.find((entry) => entry.id === id)).filter(Boolean) : songs;
+  const queue = actualQueue
+    ? playback.queue.map((id, index) => ({ song: songs.find((entry) => entry.id === id), index })).filter((entry) => entry.song)
+    : songs.map((song, index) => ({ song, index }));
   const duration = current ? playback.duration || song?.duration || 0 : song?.duration || 0;
   const playing = Boolean(current && playback.playing);
   const position = current ? Math.min(duration || 0, playback.position || 0) : 0;
@@ -51,6 +56,52 @@ export function Player({ library, playback, lyrics, navigate }) {
 
   function openPanel(name) {
     setPanel(panel === name ? '' : name);
+  }
+
+  function startQueueDrag(event, entry, position) {
+    const list = queueListRef.current;
+    if (!list || !actualQueue) return;
+    const rows = [...list.querySelectorAll(':scope > li')];
+    if (!rows.length) return;
+    const first = rows[0].getBoundingClientRect();
+    const last = rows[rows.length - 1].getBoundingClientRect();
+    const state = {
+      pointerId: event.pointerId, from: position, entryIndex: entry.index,
+      startY: event.clientY, over: position, dy: 0,
+      rowH: (last.bottom - first.top) / rows.length || 44,
+    };
+    dragRef.current = state;
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch (ignored) { }
+    setDrag(state);
+  }
+
+  function moveQueueDrag(event) {
+    const state = dragRef.current;
+    if (!state || event.pointerId !== state.pointerId) return;
+    const dy = event.clientY - state.startY;
+    const over = Math.max(0, Math.min(queue.length - 1, state.from + Math.round(dy / state.rowH)));
+    const next = { ...state, dy, over };
+    dragRef.current = next;
+    setDrag(next);
+  }
+
+  function endQueueDrag(event) {
+    const state = dragRef.current;
+    if (!state || event.pointerId !== state.pointerId) return;
+    dragRef.current = null;
+    setDrag(null);
+    if (state.over !== state.from) {
+      const target = queue[Math.max(0, Math.min(queue.length - 1, state.over))];
+      if (target) send('queueMove', { from: state.entryIndex, to: target.index });
+    }
+  }
+
+  function queueRowStyle(position) {
+    if (!drag) return undefined;
+    if (position === drag.from) return { transform: `translateY(${drag.dy}px)`, zIndex: 2 };
+    if (drag.from < drag.over && position > drag.from && position <= drag.over) return { transform: `translateY(${-drag.rowH}px)` };
+    if (drag.over < drag.from && position >= drag.over && position < drag.from) return { transform: `translateY(${drag.rowH}px)` };
+    return undefined;
   }
 
   function toggleLyrics() {
@@ -134,11 +185,23 @@ export function Player({ library, playback, lyrics, navigate }) {
 
       {panel && panel !== 'lyrics' && <section className="panel player-panel" ref={section} aria-labelledby="player-panel-title">
         <h2 id="player-panel-title">{panel === 'queue' ? '대기열' : '플레이리스트에 추가'}</h2>
-        {panel === 'queue' ? <ol className="player-queue">{queue.map((entry) => (
-            <li key={entry.id}><button type="button" aria-current={entry.id === current?.id || undefined} onClick={() =>
-              actualQueue ? send('playJump', { id: entry.id }) : send('playTrack', { id: entry.id })}>
-              <Music2 size={17} aria-hidden="true" /><span>{entry.title}</span>
-            </button></li>
+        {panel === 'queue' ? <ol className="player-queue" ref={queueListRef}>{queue.map((entry, position) => (
+            <li key={`${entry.song.id}-${entry.index}`} className={drag?.from === position ? 'dragging' : undefined}
+              style={queueRowStyle(position)}>
+              <button type="button" aria-current={entry.song.id === current?.id || undefined} onClick={() =>
+                actualQueue ? send('playJump', { id: entry.song.id }) : send('playTrack', { id: entry.song.id })}>
+                <Music2 size={17} aria-hidden="true" /><span>{entry.song.title}</span>
+              </button>
+              {actualQueue && <>
+                <button type="button" className="queue-drag" aria-label={`${entry.song.title} 드래그하여 순서 변경`}
+                  onPointerDown={(event) => startQueueDrag(event, entry, position)}
+                  onPointerMove={moveQueueDrag} onPointerUp={endQueueDrag} onPointerCancel={endQueueDrag}>
+                  <GripVertical size={17} aria-hidden="true" />
+                </button>
+                <button type="button" className="queue-remove" aria-label={`${entry.song.title} 대기열에서 제거`}
+                  onClick={() => send('queueRemove', { index: entry.index })}><X size={16} aria-hidden="true" /></button>
+              </>}
+            </li>
           ))}</ol> : library.playlists.length ? <ul className="player-queue">{library.playlists.map((list) => {
             const added = list.tracks.includes(song?.id);
             return <li key={list.id}><button type="button" disabled={added || !song}

@@ -155,7 +155,7 @@ function App() {
         {tab === 'home' && <Player library={library} playback={playback} lyrics={lyrics} navigate={setTab} />}
         <div hidden={tab !== 'playlist'}><Library library={library} playback={playback} savedPlaylist={savedPlaylist}
           lyricsCandidates={download.state.lyricsCandidates} lyricsSearching={download.state.lyricsSearching}
-          bulkLyrics={download.state.bulkLyrics} /></div>
+          bulkLyrics={download.state.bulkLyrics} lyricsFailed={download.state.lyricsFailed} /></div>
         <DownloadScreen download={download} active={tab === 'download'} />
       </main>
       {exitShow && (

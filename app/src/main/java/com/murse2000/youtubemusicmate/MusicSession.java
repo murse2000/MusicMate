@@ -41,6 +41,7 @@ final class MusicSession {
     private volatile boolean lyricsSearching;
     private MusicEngine.PlaylistInfo playlist;
     private String playlistSourceUrl = "";
+    private volatile String pendingInspect = "";
     private MusicEngine.Saved saved;
     private Job job;
     private Uri folder;
@@ -59,6 +60,7 @@ final class MusicSession {
         String selected = preferences.getString("folder", "");
         folder = selected.isEmpty() ? null : Uri.parse(selected);
         folderName = preferences.getString("folderName", DEFAULT_FOLDER);
+        lyricsFailed = loadLyricsFailed();
         DownloadQueue.get(context).addListener(() -> main.post(this::handleQueueChanged));
     }
 
@@ -81,7 +83,10 @@ final class MusicSession {
     }
 
     void attach(Consumer<JSONObject> listener) { this.listener = listener; }
-    void detach() { listener = null; }
+    void detach(Consumer<JSONObject> listener) {
+        // 새 화면이 이미 연결을 맡은 경우 낡은 화면의 종료가 연결을 끊지 않도록 한다.
+        if (this.listener == listener) this.listener = null;
+    }
     boolean isBusy() { return job != null; }
     Uri savedUri() { return saved == null ? null : saved.uri(); }
     byte[] cover() { MusicEngine.Track current = track; return current == null ? null : current.cover(); }
@@ -97,6 +102,7 @@ final class MusicSession {
                     .put("lyricsSearching", lyricsSearching)
                     .put("bulkLyrics", new JSONObject()
                             .put("running", bulkRunning).put("done", bulkDone).put("total", bulkTotal))
+                    .put("lyricsFailed", new org.json.JSONArray(new java.util.ArrayList<>(lyricsFailed)))
                     .put("busy", job == null ? "" : job.action).put("canceling", job != null && job.cancelled);
             if (track != null) {
                 String cover = track.cover() == null ? "" : "/cover.jpg?v=" + trackRevision;
@@ -225,7 +231,12 @@ final class MusicSession {
     }
 
     void inspect(String input) {
-        if (job != null) return;
+        if (job != null) {
+            // 다른 작업 중에는 링크를 버리지 않고 끝나면 바로 조회한다.
+            pendingInspect = input == null ? "" : input;
+            setStatus("현재 작업이 끝나면 링크를 조회합니다.", "", -1);
+            return;
+        }
         track = null;
         playlist = null;
         saved = null;
@@ -354,6 +365,16 @@ final class MusicSession {
             try {
                 java.util.List<MusicEngine.LyricsCandidate> results =
                         engine.searchLyrics(title, artist, album, duration);
+                if (results.isEmpty()) {
+                    // [MV] 같은 접미사를 걷어낸 제목으로, 앨범을 빼고 다시 찾는다.
+                    String cleaned = cleanTitle(title);
+                    if (!cleaned.equals(title) || !album.isEmpty()) {
+                        results = engine.searchLyrics(cleaned, artist, "", duration);
+                    }
+                }
+                if (results.isEmpty() && !artist.isEmpty()) {
+                    results = engine.searchLyrics(cleanTitle(title), "", "", duration);
+                }
                 synchronized (MusicSession.this) {
                     lyricsCandidates = results;
                 }
@@ -392,6 +413,7 @@ final class MusicSession {
         Thread thread = new Thread(() -> {
             try {
                 applyCandidate(song, chosen);
+                removeLyricsFailed(id);
                 synchronized (MusicSession.this) {
                     lyricsCandidates = null;
                 }
@@ -426,6 +448,47 @@ final class MusicSession {
     private volatile boolean bulkCancel;
     private volatile int bulkDone;
     private volatile int bulkTotal;
+    private volatile java.util.List<String> lyricsFailed = new java.util.ArrayList<>();
+
+    private java.util.List<String> loadLyricsFailed() {
+        java.util.List<String> result = new java.util.ArrayList<>();
+        try {
+            org.json.JSONArray array = new org.json.JSONArray(preferences.getString("lyricsFailed", "[]"));
+            for (int i = 0; i < array.length(); i++) {
+                String id = array.optString(i);
+                if (!id.isEmpty() && !result.contains(id)) result.add(id);
+            }
+        } catch (JSONException ignored) {
+        }
+        return result;
+    }
+
+    private void persistLyricsFailed(java.util.List<String> ids) {
+        preferences.edit().putString("lyricsFailed", new org.json.JSONArray(ids).toString()).apply();
+    }
+
+    private void addLyricsFailed(String id) {
+        java.util.List<String> next = new java.util.ArrayList<>(lyricsFailed);
+        if (!next.contains(id)) {
+            next.add(id);
+            lyricsFailed = next;
+            persistLyricsFailed(next);
+        }
+    }
+
+    private void removeLyricsFailed(String id) {
+        if (!lyricsFailed.contains(id)) return;
+        java.util.List<String> next = new java.util.ArrayList<>(lyricsFailed);
+        next.remove(id);
+        lyricsFailed = next;
+        persistLyricsFailed(next);
+    }
+
+    void clearLyricsFailed() {
+        lyricsFailed = new java.util.ArrayList<>();
+        persistLyricsFailed(lyricsFailed);
+        refresh();
+    }
 
     void bulkLyrics() {
         if (bulkRunning) return;
@@ -441,6 +504,8 @@ final class MusicSession {
         bulkCancel = false;
         bulkDone = 0;
         bulkTotal = targets.size();
+        lyricsFailed = new java.util.ArrayList<>();
+        persistLyricsFailed(lyricsFailed);
         main.post(this::refresh);
         Thread thread = new Thread(() -> {
             int applied = 0;
@@ -455,11 +520,14 @@ final class MusicSession {
                     if (best != null) {
                         applyCandidate(song, best);
                         applied++;
+                        removeLyricsFailed(song.id());
                     } else {
                         failed++;
+                        addLyricsFailed(song.id());
                     }
                 } catch (Exception e) {
                     failed++;
+                    addLyricsFailed(song.id());
                 }
                 bulkDone++;
                 main.post(this::refresh);
@@ -483,8 +551,16 @@ final class MusicSession {
     }
 
     private static String cleanTitle(String title) {
-        String cleaned = title.replaceAll("(?i)\\s*[(\\[][^)\\]]*(official|mv|music video|lyrics?|audio|4k|hd)[^)\\]]*[])]", "");
+        String cleaned = title.trim();
+        // 맨 앞 [MV]·(M/V) 같은 괄호 꼬리표 제거
+        cleaned = cleaned.replaceAll("(?i)^\\s*[\\[\\(][^\\]\\)]*[\\]\\)]\\s*", "");
+        cleaned = cleaned.replaceAll("(?i)\\s*[(\\[][^)\\]]*(official|mv|m/v|music video|lyrics?|audio|4k|hd|video)[^)\\]]*[])]", "");
         cleaned = cleaned.replaceAll("(?i)\\s*-\\s*(official|mv|lyrics?|audio|video).*$", "");
+        // "가수명 - 곡명" 형식이면 곡명만 남긴다.
+        int dash = cleaned.lastIndexOf(" - ");
+        if (dash > 0) cleaned = cleaned.substring(dash + 3);
+        // 끝부분 괄호(영문 병기·버전 표기 등) 제거
+        cleaned = cleaned.replaceAll("\\s*[(\\[][^)\\]]*[\\)\\]]\\s*$", "");
         return cleaned.trim().replaceAll("\\s+", " ");
     }
 
@@ -617,7 +693,13 @@ final class MusicSession {
                 Thread.interrupted();
             }
             Runnable result = outcome;
-            main.post(() -> { job = null; result.run(); });
+            main.post(() -> {
+                job = null;
+                result.run();
+                String pending = pendingInspect;
+                pendingInspect = "";
+                if (!pending.isEmpty() && job == null) inspect(pending);
+            });
         });
     }
 
