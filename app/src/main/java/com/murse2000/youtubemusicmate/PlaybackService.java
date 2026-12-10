@@ -75,6 +75,11 @@ public final class PlaybackService extends MediaLibraryService {
     private static final CommandButton REMOVE_FAVORITE_BUTTON = new CommandButton.Builder(CommandButton.ICON_HEART_FILLED)
             .setDisplayName("즐겨찾기 해제").setSessionCommand(REMOVE_FAVORITE)
             .setSlots(CommandButton.SLOT_FORWARD_SECONDARY, CommandButton.SLOT_OVERFLOW).build();
+    private static final String CAR_PLAYLIST = "차에서 담은 곡";
+    private static final SessionCommand ADD_TO_CAR_PLAYLIST = new SessionCommand("musicmate.addToCarPlaylist", Bundle.EMPTY);
+    private static final CommandButton ADD_TO_CAR_BUTTON = new CommandButton.Builder(CommandButton.ICON_BOOKMARK_UNFILLED)
+            .setDisplayName("차에서 담은 곡에 추가").setSessionCommand(ADD_TO_CAR_PLAYLIST)
+            .setSlots(CommandButton.SLOT_OVERFLOW).build();
 
     private AudioLibrary library;
     private CarSearch search;
@@ -185,7 +190,8 @@ public final class PlaybackService extends MediaLibraryService {
         MediaItem current = player.getCurrentMediaItem();
         List<CommandButton> buttons = Collections.emptyList();
         if (current != null && library.find(current.mediaId) != null) {
-            buttons = Collections.singletonList(library.isFavorite(current.mediaId) ? REMOVE_FAVORITE_BUTTON : ADD_FAVORITE_BUTTON);
+            buttons = Arrays.asList(library.isFavorite(current.mediaId) ? REMOVE_FAVORITE_BUTTON : ADD_FAVORITE_BUTTON,
+                    ADD_TO_CAR_BUTTON);
         }
         if (session == null || buttons.equals(favoriteButtons)) return;
         favoriteButtons = buttons;
@@ -204,7 +210,7 @@ public final class PlaybackService extends MediaLibraryService {
             if (canEditFavorites(controller)) {
                 return new MediaSession.ConnectionResult.AcceptedResultBuilder(mediaSession)
                         .setAvailableSessionCommands(MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
-                                .buildUpon().add(ADD_FAVORITE).add(REMOVE_FAVORITE).build())
+                                .buildUpon().add(ADD_FAVORITE).add(REMOVE_FAVORITE).add(ADD_TO_CAR_PLAYLIST).build())
                         .build();
             }
             if (controller.isTrusted()) {
@@ -216,14 +222,32 @@ public final class PlaybackService extends MediaLibraryService {
         @Override
         public ListenableFuture<SessionResult> onCustomCommand(MediaSession session, MediaSession.ControllerInfo controller,
                 SessionCommand command, Bundle args) {
-            if (!ADD_FAVORITE.equals(command) && !REMOVE_FAVORITE.equals(command)) {
+            if (!ADD_FAVORITE.equals(command) && !REMOVE_FAVORITE.equals(command)
+                    && !ADD_TO_CAR_PLAYLIST.equals(command)) {
                 return MediaLibrarySession.Callback.super.onCustomCommand(session, controller, command, args);
             }
             if (!canEditFavorites(controller)) {
                 return Futures.immediateFuture(new SessionResult(SessionError.ERROR_PERMISSION_DENIED));
             }
             MediaItem current = player.getCurrentMediaItem();
-            if (current == null || !library.setFavorite(current.mediaId, ADD_FAVORITE.equals(command))) {
+            if (current == null || library.find(current.mediaId) == null) {
+                return Futures.immediateFuture(new SessionResult(SessionError.ERROR_BAD_VALUE));
+            }
+            if (ADD_TO_CAR_PLAYLIST.equals(command)) {
+                String playlistId = null;
+                for (AudioLibrary.Playlist playlist : library.playlists()) {
+                    if (CAR_PLAYLIST.equals(playlist.name())) playlistId = playlist.id();
+                }
+                if (playlistId == null) {
+                    playlistId = library.savePlaylist("", CAR_PLAYLIST, new JSONArray());
+                }
+                if (playlistId == null) {
+                    return Futures.immediateFuture(new SessionResult(SessionError.ERROR_BAD_VALUE));
+                }
+                library.addToPlaylist(playlistId, current.mediaId);
+                return Futures.immediateFuture(new SessionResult(SessionResult.RESULT_SUCCESS));
+            }
+            if (!library.setFavorite(current.mediaId, ADD_FAVORITE.equals(command))) {
                 return Futures.immediateFuture(new SessionResult(SessionError.ERROR_BAD_VALUE));
             }
             updateFavoriteButton();
@@ -410,15 +434,19 @@ public final class PlaybackService extends MediaLibraryService {
         return (ARTISTS.equals(category) ? ARTIST_PREFIX : ALBUM_PREFIX) + Uri.encode(name);
     }
 
-    private static MediaItem groupFolder(String id) {
+    private MediaItem groupFolder(String id) {
         boolean artist = id.startsWith(ARTIST_PREFIX);
         String name = Uri.decode(id.substring((artist ? ARTIST_PREFIX : ALBUM_PREFIX).length()));
         if (name.isEmpty()) name = artist ? "가수 미상" : "앨범 미상";
-        return folder(id, name, artist ? MediaMetadata.MEDIA_TYPE_ARTIST : MediaMetadata.MEDIA_TYPE_ALBUM);
+        List<AudioLibrary.Song> songs = browseQueue(id);
+        Uri artwork = songs.isEmpty() ? null : PlaybackArtworkProvider.uri(songs.get(0));
+        return folder(id, name, artist ? MediaMetadata.MEDIA_TYPE_ARTIST : MediaMetadata.MEDIA_TYPE_ALBUM, artwork);
     }
 
-    private static MediaItem playlistFolder(AudioLibrary.Playlist list) {
-        return folder(LIST_PREFIX + list.id(), list.name(), MediaMetadata.MEDIA_TYPE_PLAYLIST);
+    private MediaItem playlistFolder(AudioLibrary.Playlist list) {
+        List<AudioLibrary.Song> songs = library.playlistSongs(list.id());
+        Uri artwork = songs.isEmpty() ? null : PlaybackArtworkProvider.uri(songs.get(0));
+        return folder(LIST_PREFIX + list.id(), list.name(), MediaMetadata.MEDIA_TYPE_PLAYLIST, artwork);
     }
 
     private List<MediaItem> searchResults(String query) {
@@ -434,8 +462,14 @@ public final class PlaybackService extends MediaLibraryService {
     }
 
     private static MediaItem folder(String id, String title, int type) {
-        return new MediaItem.Builder().setMediaId(id).setMediaMetadata(new MediaMetadata.Builder()
-                .setTitle(title).setIsBrowsable(true).setIsPlayable(false).setMediaType(type).build()).build();
+        return folder(id, title, type, null);
+    }
+
+    private static MediaItem folder(String id, String title, int type, Uri artwork) {
+        MediaMetadata.Builder metadata = new MediaMetadata.Builder()
+                .setTitle(title).setIsBrowsable(true).setIsPlayable(false).setMediaType(type);
+        if (artwork != null) metadata.setArtworkUri(artwork);
+        return new MediaItem.Builder().setMediaId(id).setMediaMetadata(metadata.build()).build();
     }
 
     private static MediaItem item(AudioLibrary.Song song, boolean playableUri, String mediaId) {

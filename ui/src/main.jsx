@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { AudioLines, Download, House, ListMusic } from 'lucide-react';
+import { AudioLines, Download, House, ListMusic, Power } from 'lucide-react';
 import { GlassTabs } from './vendor/liquid-glass/glass-tabs';
 import { DownloadScreen, useDownload } from './download';
 import { Library } from './playlist';
@@ -21,6 +21,7 @@ function App() {
   const [playback, setPlayback] = useState({});
   const [lyrics, setLyrics] = useState({});
   const [savedPlaylist, setSavedPlaylist] = useState('');
+  const [exitShow, setExitShow] = useState(false);
   const download = useDownload();
 
   useEffect(() => {
@@ -31,6 +32,7 @@ function App() {
     window.lyricsImportError = (importError) => setLyrics((current) => ({ ...current, importError }));
     window.playlistSaved = (id) => setSavedPlaylist({ id });
     window.showMusicMateTab = (next) => { if (tabs.some((tab) => tab.value === next)) setTab(next); };
+    window.MusicMateExit = { show: () => { setExitShow(true); return true; } };
     send('ready');
     return () => {
       delete window.renderMusicMate;
@@ -40,13 +42,35 @@ function App() {
       delete window.lyricsImportError;
       delete window.playlistSaved;
       delete window.showMusicMateTab;
+      delete window.MusicMateExit;
     };
   }, [download.ingest]);
 
   useEffect(() => { window.scrollTo(0, 0); }, [tab]);
 
+  useEffect(() => {
+    const xmas = download.state.aaTheme === 'christmas';
+    document.body.classList.toggle('xmas-theme', xmas);
+    const layer = document.getElementById('xmas-layer');
+    if (!layer) return;
+    if (xmas && layer.childElementCount === 0) {
+      for (let i = 0; i < 36; i++) {
+        const snow = document.createElement('span');
+        const size = 3 + Math.random() * 5;
+        snow.style.width = `${size}px`;
+        snow.style.height = `${size}px`;
+        snow.style.left = `${Math.random() * 100}%`;
+        snow.style.animationDuration = `${6 + Math.random() * 6}s`;
+        snow.style.animationDelay = `${-Math.random() * 10}s`;
+        layer.appendChild(snow);
+      }
+    }
+    if (!xmas) layer.replaceChildren();
+  }, [download.state.aaTheme]);
+
   return (
     <div className={`app-frame ${tab}-frame`} data-glass-backdrop>
+      <div id="xmas-layer" className="xmas-layer" aria-hidden="true" />
       <div className="wallpaper" style={{ backgroundImage: `url(${recordArt})` }} aria-hidden="true" />
       <div className="wallpaper-shade" aria-hidden="true" />
       <main className="layout">
@@ -58,6 +82,19 @@ function App() {
         <div hidden={tab !== 'playlist'}><Library library={library} playback={playback} savedPlaylist={savedPlaylist} /></div>
         <DownloadScreen download={download} active={tab === 'download'} />
       </main>
+      {exitShow && (
+        <div className="exit-overlay" role="alertdialog" aria-modal="true" aria-label="앱 종료 확인">
+          <div className="exit-card">
+            <span className="exit-icon"><Power size={22} aria-hidden="true" /></span>
+            <h2>앱을 종료할까요?</h2>
+            <p>다운로드 중인 곡이 있으면 백그라운드에서 계속됩니다.</p>
+            <div className="exit-actions">
+              <button type="button" onClick={() => setExitShow(false)}>취소</button>
+              <button type="button" className="exit-confirm" onClick={() => send('exitApp')}>종료</button>
+            </div>
+          </div>
+        </div>
+      )}
       <nav className="bottom-navigation" aria-label="하단 메뉴">
         <GlassTabs aria-label="화면 선택" size="lg" options={tabs} value={tab} onValueChange={setTab}
           className="app-tabs" highlightClassName="bg-[#714453]" />

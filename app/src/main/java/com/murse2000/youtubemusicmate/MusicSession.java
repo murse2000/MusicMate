@@ -36,6 +36,8 @@ final class MusicSession {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private Consumer<JSONObject> listener;
     private volatile MusicEngine.Track track;
+    private MusicEngine.PlaylistInfo playlist;
+    private String playlistSourceUrl = "";
     private MusicEngine.Saved saved;
     private Job job;
     private Uri folder;
@@ -54,6 +56,25 @@ final class MusicSession {
         String selected = preferences.getString("folder", "");
         folder = selected.isEmpty() ? null : Uri.parse(selected);
         folderName = preferences.getString("folderName", DEFAULT_FOLDER);
+        DownloadQueue.get(context).addListener(() -> main.post(this::handleQueueChanged));
+    }
+
+    private void handleQueueChanged() {
+        for (DownloadQueue.Item item : DownloadQueue.get(context).snapshot()) {
+            if (!item.single || item.reported || item.isActive()) continue;
+            item.reported = true;
+            if (item.status == DownloadQueue.Status.DONE && item.result != null) {
+                saved = item.result;
+                setStatus("", "", -1);
+            } else if (item.status == DownloadQueue.Status.FAILED) {
+                showMessage(item.message.isEmpty() ? "다운로드에 실패했습니다." : item.message);
+            } else if (item.status == DownloadQueue.Status.SKIPPED) {
+                showMessage("이미 있는 곡입니다.");
+            } else if (item.status == DownloadQueue.Status.CANCELLED) {
+                setStatus("작업을 취소했습니다.", "", -1);
+            }
+        }
+        refresh();
     }
 
     void attach(Consumer<JSONObject> listener) { this.listener = listener; }
@@ -68,14 +89,40 @@ final class MusicSession {
             JSONObject state = new JSONObject().put("url", url).put("urlChange", urlChange)
                     .put("folder", folderName).put("customFolder", folder != null)
                     .put("message", message).put("tone", tone).put("progress", progress)
+                    .put("aaTheme", preferences.getString("aaTheme", "auto"))
                     .put("busy", job == null ? "" : job.action).put("canceling", job != null && job.cancelled);
             if (track != null) {
                 String cover = track.cover() == null ? "" : "/cover.jpg?v=" + trackRevision;
-                state.put("track", new JSONObject().put("title", track.title()).put("artist", track.artist())
+                state.put("track", new JSONObject().put("url", track.url()).put("title", track.title()).put("artist", track.artist())
                         .put("album", track.album()).put("duration", track.duration()).put("cover", cover)
                         .put("notice", track.notice()).put("revision", trackRevision));
             }
             if (saved != null) state.put("saved", new JSONObject().put("name", saved.name()).put("summary", saved.summary()));
+            org.json.JSONArray queue = new org.json.JSONArray();
+            for (DownloadQueue.Item item : DownloadQueue.get(context).snapshot()) {
+                queue.put(new JSONObject()
+                        .put("id", item.id)
+                        .put("url", item.url)
+                        .put("title", item.displayTitle())
+                        .put("status", item.status.name().toLowerCase(java.util.Locale.ROOT))
+                        .put("message", item.message)
+                        .put("percent", item.percent));
+            }
+            state.put("queue", queue);
+            if (playlist != null) {
+                org.json.JSONArray entries = new org.json.JSONArray();
+                for (MusicEngine.PlaylistEntry entry : playlist.entries()) {
+                    entries.put(new JSONObject()
+                            .put("id", entry.id())
+                            .put("title", entry.title())
+                            .put("artist", entry.artist())
+                            .put("duration", entry.duration()));
+                }
+                state.put("playlist", new JSONObject()
+                        .put("title", playlist.title())
+                        .put("url", playlistSourceUrl)
+                        .put("entries", entries));
+            }
             listener.accept(state);
         } catch (JSONException e) {
             throw new IllegalStateException(e);
@@ -83,6 +130,15 @@ final class MusicSession {
     }
 
     void showMessage(String message) { setStatus(message, "error", -1); }
+
+    private static final java.util.Set<String> AA_THEMES = new java.util.HashSet<>(java.util.Arrays.asList(
+            "auto", "black", "warm", "green", "blue", "red", "lavender", "mustard", "christmas"));
+
+    void setAaTheme(String theme) {
+        if (theme == null || !AA_THEMES.contains(theme)) return;
+        preferences.edit().putString("aaTheme", theme).apply();
+        refresh();
+    }
 
     void receiveLink(CharSequence text) {
         if (job != null) {
@@ -93,6 +149,15 @@ final class MusicSession {
         while (matcher.find()) {
             try {
                 String source = matcher.group();
+                if (MusicEngine.looksLikePlaylist(source)) {
+                    url = source;
+                    urlChange++;
+                    track = null;
+                    playlist = null;
+                    saved = null;
+                    setStatus("", "", -1);
+                    return;
+                }
                 MusicEngine.videoUrl(source);
                 url = source;
                 urlChange++;
@@ -132,8 +197,13 @@ final class MusicSession {
     void inspect(String input) {
         if (job != null) return;
         track = null;
+        playlist = null;
         saved = null;
         url = input.trim();
+        if (MusicEngine.looksLikePlaylist(input)) {
+            inspectPlaylist(input);
+            return;
+        }
         try {
             String videoUrl = MusicEngine.videoUrl(input);
             start("inspect", "영상 정보를 가져오는 중…", current -> {
@@ -145,8 +215,66 @@ final class MusicSession {
         }
     }
 
+    private void inspectPlaylist(String input) {
+        try {
+            String playlistUrl = MusicEngine.playlistUrl(input);
+            playlistSourceUrl = input.trim();
+            start("inspectPlaylist", "재생목록을 가져오는 중…", current -> {
+                MusicEngine.PlaylistInfo result = engine.inspectPlaylist(playlistUrl);
+                return () -> { playlist = result; setStatus("", "", -1); };
+            });
+        } catch (IllegalArgumentException e) {
+            showMessage(e.getMessage());
+        }
+    }
+
+    void clearPlaylist() {
+        playlist = null;
+        refresh();
+    }
+
+    void enqueuePlaylist(JSONObject data) {
+        if (playlist == null) return;
+        org.json.JSONArray ids = data.optJSONArray("ids");
+        if (ids == null || ids.length() == 0) {
+            showMessage("다운로드할 곡을 선택해 주세요.");
+            return;
+        }
+        java.util.Set<String> selected = new java.util.HashSet<>();
+        for (int i = 0; i < ids.length(); i++) selected.add(ids.optString(i));
+        String group = java.util.UUID.randomUUID().toString();
+        Uri destination = folder;
+        int added = 0;
+        for (MusicEngine.PlaylistEntry entry : playlist.entries()) {
+            if (!selected.contains(entry.id())) continue;
+            String entryUrl = "https://www.youtube.com/watch?v=" + entry.id();
+            if (DownloadQueue.get(context).enqueue(DownloadQueue.batchItem(
+                    entryUrl, entry.title(), destination, group, playlist.title()))) {
+                added++;
+            }
+        }
+        playlist = null;
+        if (added == 0) {
+            showMessage("이미 대기열에 있는 곡입니다.");
+        } else {
+            setStatus(added + "곡을 다운로드 대기열에 추가했습니다. 앱을 닫아도 계속됩니다.", "", -1);
+        }
+    }
+
+    void cancelDownload(String id) {
+        DownloadQueue.get(context).cancelItem(id);
+    }
+
+    void cancelAllDownloads() {
+        DownloadQueue.get(context).cancelAll();
+    }
+
+    void clearQueue() {
+        DownloadQueue.get(context).clearFinished();
+    }
+
     void save(JSONObject data) {
-        if (job != null || track == null) return;
+        if (track == null) return;
         try {
             if (!track.url().equals(MusicEngine.videoUrl(data.optString("url")))) {
                 showMessage("링크가 바뀌었습니다. 영상 정보를 다시 조회해 주세요.");
@@ -158,30 +286,28 @@ final class MusicSession {
                 return;
             }
             MusicEngine.Track edited = track.withDetails(title, data.optString("artist").trim(), data.optString("album").trim());
-            Uri destination = folder;
+            if (DownloadQueue.get(context).containsUrl(edited.url())) {
+                showMessage("이미 대기열에 있는 곡입니다.");
+                return;
+            }
             saved = null;
-            start("save", "음원 다운로드 준비 중…", current -> {
-                MusicEngine.Saved result = engine.save(edited, destination, (percent, stage) ->
-                        main.post(() -> {
-                            if (job == current && !current.cancelled) setStatus(stage, "", percent);
-                        }));
-                AudioLibrary library = AudioLibrary.get(context);
-                library.addSaved(result, edited);
-                AudioLibrary.Song song = library.find(result.uri());
-                if (song != null && !result.timedLyrics().isEmpty()) {
-                    new LyricsStore(context).cacheOnline(song.id(), result.timedLyrics());
-                }
-                return () -> { saved = result; setStatus("", "", -1); };
-            });
+            boolean added = DownloadQueue.get(context).enqueue(
+                    DownloadQueue.singleItem(edited, folder));
+            if (added) {
+                setStatus("다운로드 대기열에 추가했습니다. 앱을 닫아도 계속됩니다.", "", -1);
+            }
         } catch (IllegalArgumentException e) {
             showMessage(e.getMessage());
         }
     }
 
     void cancel() {
-        if (job == null) return;
-        job.stop();
-        setStatus("작업을 취소하는 중…", "", progress);
+        if (job != null) {
+            job.stop();
+            setStatus("작업을 취소하는 중…", "", progress);
+            return;
+        }
+        DownloadQueue.get(context).cancelAll();
     }
 
     private void setStatus(String message, String tone, int progress) {

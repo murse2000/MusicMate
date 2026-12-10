@@ -6,6 +6,17 @@ import { durationText, send } from './music-ui';
 
 const initialState = { url: '', folder: '다운로드 / YoutubeMusicMate', busy: '', progress: -1 };
 const heroOptics = { dark: { tintColor: '#281721', borderAlpha: 0.26 }, borderAlpha: 0.26 };
+const AA_THEMES = [
+  { key: 'auto', label: '자동', c1: '#7d8b93', c2: '#39434c' },
+  { key: 'black', label: '딥 블랙', c1: '#3d3d44', c2: '#101013' },
+  { key: 'warm', label: '웜 브라운', c1: '#9c8065', c2: '#382a20' },
+  { key: 'green', label: '딥 그린', c1: '#719a8d', c2: '#24372f' },
+  { key: 'blue', label: '딥 블루', c1: '#3a6bc0', c2: '#0f203f' },
+  { key: 'red', label: '딥 레드', c1: '#b8404a', c2: '#331016' },
+  { key: 'lavender', label: '라벤더', c1: '#8d7fc0', c2: '#2d2547' },
+  { key: 'mustard', label: '머스타드', c1: '#cfa83a', c2: '#3f300b' },
+  { key: 'christmas', label: '크리스마스', c1: '#2e6b4f', c2: '#0e2920' },
+];
 
 export function useDownload() {
   const [state, setState] = useState(initialState);
@@ -38,6 +49,21 @@ export function DownloadScreen({ download, active }) {
   const { state, url, setUrl, fields, setFields, folderOptions, setFolderOptions, metadata } = download;
   const busy = Boolean(state.busy);
   const track = url.trim() === state.url ? state.track : null;
+  const [selected, setSelected] = useState(new Set());
+  const [selectionKey, setSelectionKey] = useState('');
+
+  useEffect(() => {
+    if (state.playlist) {
+      const key = `${state.playlist.title}|${state.playlist.entries.length}|${state.playlist.entries[0]?.id || ''}`;
+      if (key !== selectionKey) {
+        setSelectionKey(key);
+        setSelected(new Set(state.playlist.entries.map((entry) => entry.id)));
+      }
+    }
+  }, [state.playlist, selectionKey]);
+
+  const queueHasCurrent = track && (state.queue || []).some((item) =>
+    item.url === track.url && (item.status === 'queued' || item.status === 'running'));
 
   useEffect(() => {
     if (active && track && metadata.current && !busy && !state.saved) {
@@ -45,6 +71,12 @@ export function DownloadScreen({ download, active }) {
       if (top > window.innerHeight * 0.72) metadata.current.scrollIntoView({ block: 'start' });
     }
   }, [track?.revision]);
+
+  function focusReveal(event) {
+    // 키보드가 열린 뒤 입력 칸이 키보드에 가리지 않도록 화면 중앙으로 올린다.
+    const target = event.target;
+    setTimeout(() => target.scrollIntoView({ block: 'center' }), 350);
+  }
 
   function inspect(event) {
     event.preventDefault();
@@ -78,7 +110,7 @@ export function DownloadScreen({ download, active }) {
               <div className="link-field">
                 <Link2 size={19} aria-hidden="true" />
                 <input id="video-url" type="text" inputMode="url" autoComplete="off" spellCheck={false} maxLength={4096}
-                  placeholder="https://youtu.be/…" value={url} onChange={(event) => setUrl(event.target.value)} disabled={busy} />
+                  placeholder="https://youtu.be/…" value={url} onChange={(event) => setUrl(event.target.value)} onFocus={focusReveal} disabled={busy} />
               </div>
               <GlassButton size="lg" className="paste-button" icon={<Clipboard aria-hidden="true" />}
                 aria-label="링크 붙여넣기" disabled={busy} pull={false} onClick={() => send('paste')} />
@@ -88,8 +120,8 @@ export function DownloadScreen({ download, active }) {
               영상 정보 조회
             </GlassButton>
           </form>
-          {state.busy === 'inspect' && <Status state={state} />}
-          {!busy && state.message && !track && <Status state={state} />}
+          {(state.busy === 'inspect' || state.busy === 'inspectPlaylist') && <Status state={state} />}
+          {!busy && state.message && !track && !state.playlist && <Status state={state} />}
         </section>
 
         {track && (
@@ -110,14 +142,15 @@ export function DownloadScreen({ download, active }) {
                     {label}
                     <input value={fields[field]} maxLength={500} disabled={busy} required={field === 'title'}
                       onChange={(event) => setFields({ ...fields, [field]: event.target.value })}
+                      onFocus={focusReveal}
                       placeholder={field === 'title' ? '곡명 입력' : '선택 입력'} />
                   </label>
                 ))}
               </div>
               {track.notice && !fields.artist.trim() && <p className="field-hint">{track.notice}</p>}
               <GlassButton size="lg" type="submit" material="tinted" className="primary-button w-full" pull={false}
-                icon={<Download aria-hidden="true" />} iconPosition="start" disabled={busy || !fields.title.trim()}>
-                MP3로 저장
+                icon={<Download aria-hidden="true" />} iconPosition="start" disabled={busy || !fields.title.trim() || queueHasCurrent}>
+                {queueHasCurrent ? '이미 대기열에 있음' : 'MP3로 저장'}
               </GlassButton>
             </form>
             {state.message && <Status state={state} />}
@@ -132,6 +165,102 @@ export function DownloadScreen({ download, active }) {
               aria-label="저장한 MP3 열기" onClick={() => send('open')} />
           </section>
         )}
+
+        {state.playlist && (
+          <section className="panel playlist-panel" aria-labelledby="playlist-heading">
+            <div className="playlist-head">
+              <div>
+                <h2 id="playlist-heading">{state.playlist.title}</h2>
+                <p>재생목록 · {state.playlist.entries.length}곡</p>
+              </div>
+              <button type="button" className="text-button" onClick={() => send('clearPlaylist')}>닫기</button>
+            </div>
+            <div className="playlist-actions">
+              <button type="button" className="text-button"
+                onClick={() => setSelected(selected.size === state.playlist.entries.length
+                  ? new Set() : new Set(state.playlist.entries.map((entry) => entry.id)))}>
+                {selected.size === state.playlist.entries.length ? '전체 해제' : '전체 선택'}
+              </button>
+            </div>
+            <div className="entry-list">
+              {state.playlist.entries.map((entry) => (
+                <label key={entry.id} className="entry-row">
+                  <input type="checkbox" checked={selected.has(entry.id)}
+                    onChange={() => {
+                      const next = new Set(selected);
+                      if (next.has(entry.id)) next.delete(entry.id); else next.add(entry.id);
+                      setSelected(next);
+                    }} />
+                  <span className="entry-text">
+                    <span className="entry-title">{entry.title}</span>
+                    <span className="entry-meta">{entry.artist}{entry.duration > 0 ? ` · ${durationText(entry.duration)}` : ''}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+            <GlassButton size="lg" material="tinted" className="primary-button w-full" pull={false}
+              icon={<Download aria-hidden="true" />} iconPosition="start" disabled={!selected.size}
+              onClick={() => send('enqueuePlaylist', { ids: [...selected] })}>
+              선택한 곡 다운로드 ({selected.size})
+            </GlassButton>
+            {state.message && <Status state={state} />}
+          </section>
+        )}
+
+        {state.queue && state.queue.length > 0 && (
+          <section className="panel queue-panel" aria-labelledby="queue-heading">
+            <div className="playlist-head">
+              <h2 id="queue-heading">다운로드 대기열</h2>
+              <span className="queue-actions">
+                {state.queue.some((item) => item.status === 'queued' || item.status === 'running') && (
+                  <button type="button" className="text-button" onClick={() => send('cancelAllDownloads')}>전체 취소</button>
+                )}
+                {!state.queue.some((item) => item.status === 'queued' || item.status === 'running') && (
+                  <button type="button" className="text-button" onClick={() => send('clearQueue')}>완료 목록 지우기</button>
+                )}
+              </span>
+            </div>
+            <div className="entry-list">
+              {state.queue.map((item) => (
+                <div key={item.id} className="entry-row queue-row">
+                  <span className="entry-text">
+                    <span className="entry-title">{item.title}</span>
+                    <span className="entry-meta">
+                      {item.status === 'queued' && '대기 중'}
+                      {item.status === 'running' && (item.percent >= 0 ? `${item.message || '다운로드 중'} ${item.percent}%` : (item.message || '다운로드 중'))}
+                      {item.status === 'done' && '완료'}
+                      {item.status === 'failed' && (item.message || '실패')}
+                      {item.status === 'skipped' && (item.message || '이미 있는 곡')}
+                      {item.status === 'cancelled' && '취소됨'}
+                    </span>
+                    {item.status === 'running' && item.percent >= 0 && (
+                      <progress aria-label="곡 다운로드 진행률" max={100} value={item.percent} />
+                    )}
+                  </span>
+                  {(item.status === 'queued' || item.status === 'running') && (
+                    <button type="button" className="text-button" onClick={() => send('cancelDownload', { id: item.id })}>취소</button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        <section className="panel theme-panel" aria-labelledby="theme-heading">
+          <h2 id="theme-heading" className="section-label">차량 화면 배경색</h2>
+          <p className="theme-hint">Android Auto 재생 화면의 아트워크 배경에 적용됩니다. 크리스마스는 눈과 장식이 함께 표시됩니다.</p>
+          <div className="theme-swatches">
+            {AA_THEMES.map((theme) => (
+              <button key={theme.key} type="button"
+                className={`swatch ${state.aaTheme === theme.key ? 'selected' : ''}`}
+                aria-label={theme.label} aria-pressed={state.aaTheme === theme.key}
+                onClick={() => send('setAaTheme', { theme: theme.key })}>
+                <span className="swatch-dot" style={{ background: `linear-gradient(150deg, ${theme.c1}, ${theme.c2})` }} />
+                <span>{theme.label}</span>
+              </button>
+            ))}
+          </div>
+        </section>
 
         <section className="folder-section" aria-label="저장 폴더">
           <button type="button" className="panel folder-button" disabled={busy}

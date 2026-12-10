@@ -57,6 +57,8 @@ final class MusicEngine {
         }
     }
 
+    record PlaylistEntry(String id, String title, String artist, int duration) { }
+    record PlaylistInfo(String title, java.util.List<PlaylistEntry> entries) { }
     record Saved(Uri uri, String name, String summary, String timedLyrics) { }
     record Lyrics(String text, String synced, String notice) { }
     interface Progress { void report(int percent, String message); }
@@ -106,14 +108,110 @@ final class MusicEngine {
         return "https://www.youtube.com/watch?v=" + id;
     }
 
+    static boolean looksLikePlaylist(String input) {
+        try {
+            playlistUrl(input);
+            return true;
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    static String playlistUrl(String input) {
+        URI parsed;
+        try {
+            parsed = URI.create(input.trim());
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("YouTube 또는 YouTube Music 링크를 입력하세요.");
+        }
+        String scheme = parsed.getScheme() == null ? "" : parsed.getScheme().toLowerCase(Locale.ROOT);
+        String host = parsed.getHost() == null ? "" : parsed.getHost().toLowerCase(Locale.ROOT);
+        if ((!scheme.equals("https") && !scheme.equals("http")) || !HOSTS.contains(host)
+                || parsed.getUserInfo() != null || (parsed.getPort() != -1 && parsed.getPort() != (scheme.equals("https") ? 443 : 80))) {
+            throw new IllegalArgumentException("YouTube 또는 YouTube Music 링크를 입력하세요.");
+        }
+        String list = Uri.parse(parsed.toString()).getQueryParameter("list");
+        if (list == null || !list.matches("[A-Za-z0-9_-]+")) {
+            throw new IllegalArgumentException("재생목록 링크가 아닙니다. 영상 링크나 재생목록 링크를 입력하세요.");
+        }
+        String video = Uri.parse(parsed.toString()).getQueryParameter("v");
+        if (video != null && VIDEO_ID.matcher(video).matches()) {
+            // 믹스(RD...) 링크는 watch 형식을 그대로 조회해야 한다.
+            return "https://www.youtube.com/watch?v=" + video + "&list=" + list;
+        }
+        return "https://www.youtube.com/playlist?list=" + list;
+    }
+
     private YoutubeDLRequest request(String url) {
+        return request(url, true);
+    }
+
+    private YoutubeDLRequest request(String url, boolean noPlaylist) {
         YoutubeDLRequest request = new YoutubeDLRequest(url);
         request.addOption("--ignore-config");
-        request.addOption("--no-playlist");
+        if (noPlaylist) request.addOption("--no-playlist");
         request.addOption("--socket-timeout", "15");
         request.addOption("--retries", "2");
         request.addOption("--fragment-retries", "2");
         return request;
+    }
+
+    PlaylistInfo inspectPlaylist(String playlistUrl) throws Exception {
+        initialize();
+        checkCancellation();
+        YoutubeDLRequest request = request(playlistUrl, false);
+        request.addOption("--dump-single-json");
+        request.addOption("--flat-playlist");
+        request.addOption("--skip-download");
+        request.addOption("--ignore-no-formats-error");
+        request.addOption("--playlist-end", "200");
+        String raw = downloader.execute(request, UUID.randomUUID().toString(), false, null).getOut();
+        checkCancellation();
+        JSONObject info = new JSONObject(raw);
+        org.json.JSONArray entries = info.optJSONArray("entries");
+        if (entries == null || entries.length() == 0) {
+            throw new IllegalArgumentException("재생목록에서 곡을 찾지 못했습니다.");
+        }
+        java.util.List<PlaylistEntry> result = new java.util.ArrayList<>();
+        for (int i = 0; i < entries.length(); i++) {
+            JSONObject entry = entries.optJSONObject(i);
+            if (entry == null) continue;
+            String id = value(entry, "id");
+            String title = value(entry, "title");
+            if (!VIDEO_ID.matcher(id).matches() || title.isEmpty()
+                    || title.equals("[Private video]") || title.equals("[Deleted video]")) continue;
+            String artist = value(entry, "artist");
+            if (artist.isEmpty()) artist = value(entry, "uploader");
+            if (artist.isEmpty()) artist = value(entry, "channel");
+            result.add(new PlaylistEntry(id, title, artist, Math.max(0, entry.optInt("duration"))));
+        }
+        if (result.isEmpty()) throw new IllegalArgumentException("재생목록에서 저장할 곡을 찾지 못했습니다.");
+        String title = value(info, "title");
+        return new PlaylistInfo(title.isEmpty() ? "재생목록" : title, result);
+    }
+
+    static String filenameForTrack(Track track) {
+        return filename(track);
+    }
+
+    boolean existsInDestination(Track track, Uri folder) {
+        String name = filename(track);
+        try {
+            if (folder == null) {
+                try (Cursor cursor = context.getContentResolver().query(
+                        MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                        new String[] { MediaStore.Downloads._ID },
+                        MediaStore.Downloads.DISPLAY_NAME + "=? AND "
+                                + MediaStore.Downloads.RELATIVE_PATH + "=?",
+                        new String[] { name, DOWNLOAD_PATH }, null)) {
+                    return cursor != null && cursor.getCount() > 0;
+                }
+            }
+            DocumentFile directory = DocumentFile.fromTreeUri(context, folder);
+            return directory != null && directory.findFile(name) != null;
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     Track inspect(String url) throws Exception {

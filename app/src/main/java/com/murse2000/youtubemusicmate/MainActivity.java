@@ -1,6 +1,7 @@
 package com.murse2000.youtubemusicmate;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -39,6 +40,7 @@ public final class MainActivity extends Activity {
     private static final int LYRICS_REQUEST = 3;
 
     private WebView page;
+    private AlertDialog exitDialog;
     private MusicSession session;
     private AudioLibrary library;
     private PlaybackUi playback;
@@ -86,6 +88,10 @@ public final class MainActivity extends Activity {
         });
         if (android.os.Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
         setContentView(frame);
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::handleBackPressed);
+        }
         session.attach(this::display);
         UpdateManager.checkOnLaunch(this);
         if (savedInstanceState == null) handleIntent(getIntent());
@@ -93,6 +99,33 @@ public final class MainActivity extends Activity {
             WebView.setWebContentsDebuggingEnabled(true);
         }
         page.loadUrl(INDEX);
+    }
+
+    @Override
+    public void onBackPressed() {
+        handleBackPressed();
+    }
+
+    private void handleBackPressed() {
+        if (exitDialog != null && exitDialog.isShowing()) return;
+        if (page != null) {
+            page.evaluateJavascript("window.MusicMateExit && window.MusicMateExit.show()", value -> {
+                if (!"true".equals(value)) showNativeExitDialog();
+            });
+            return;
+        }
+        showNativeExitDialog();
+    }
+
+    private void showNativeExitDialog() {
+        if (exitDialog != null && exitDialog.isShowing()) return;
+        exitDialog = new AlertDialog.Builder(this)
+                .setTitle("앱 종료")
+                .setMessage("앱을 종료할까요?")
+                .setPositiveButton("종료", (dialog, which) -> finish())
+                .setNegativeButton("취소", null)
+                .create();
+        exitDialog.show();
     }
 
     @Override
@@ -321,6 +354,13 @@ public final class MainActivity extends Activity {
                         case "paste" -> paste();
                         case "inspect" -> session.inspect(data.optString("url"));
                         case "save" -> session.save(data);
+                        case "enqueuePlaylist" -> session.enqueuePlaylist(data);
+                        case "clearPlaylist" -> session.clearPlaylist();
+                        case "cancelDownload" -> session.cancelDownload(data.optString("id"));
+                        case "cancelAllDownloads" -> session.cancelAllDownloads();
+                        case "clearQueue" -> session.clearQueue();
+                        case "setAaTheme" -> session.setAaTheme(data.optString("theme"));
+                        case "exitApp" -> finish();
                         case "cancel" -> session.cancel();
                         case "folder" -> chooseFolder();
                         case "defaultFolder" -> session.selectFolder(null, 0);

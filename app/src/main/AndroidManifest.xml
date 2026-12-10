@@ -4,6 +4,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <application android:label="YoutubeMusicMate" android:theme="@style/AppTheme"
         android:icon="@drawable/ic_app" android:allowBackup="false" android:usesCleartextTraffic="false">
         <provider android:name=".PlaybackArtworkProvider" android:authorities="${applicationId}.artwork" android:exported="true" />
@@ -12,6 +13,8 @@
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/update_filepaths" />
         </provider>
         <meta-data android:name="com.google.android.gms.car.application" android:resource="@xml/automotive_app_desc" />
+        <service android:name=".DownloadService" android:exported="false"
+            android:foregroundServiceType="dataSync" />
         <service android:name=".PlaybackService" android:exported="true" android:foregroundServiceType="mediaPlayback">
             <intent-filter>
                 <action android:name="androidx.media3.session.MediaLibraryService" />
