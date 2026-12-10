@@ -7,6 +7,7 @@ import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
+import android.widget.Toast;
 
 import androidx.documentfile.provider.DocumentFile;
 
@@ -259,6 +260,53 @@ final class MusicSession {
         } else {
             setStatus(added + "곡을 다운로드 대기열에 추가했습니다. 앱을 닫아도 계속됩니다.", "", -1);
         }
+    }
+
+    void updateTags(JSONObject data) {
+        String id = data.optString("id");
+        String title = data.optString("title").trim();
+        String artist = data.optString("artist").trim();
+        String album = data.optString("album").trim();
+        AudioLibrary.Song song = AudioLibrary.get(context).find(id);
+        if (song == null || title.isEmpty()) {
+            toast("곡 정보를 찾을 수 없습니다.");
+            return;
+        }
+        Thread thread = new Thread(() -> {
+            try {
+                MusicEngine.Track edited = new MusicEngine.Track(song.uri().toString(), title, artist, album,
+                        (int) (song.duration() / 1000), null, "");
+                Uri newUri = engine.retag(song.uri(), edited);
+                AudioLibrary.get(context).updateTags(id, title, artist, album, newUri);
+                toast("태그 정보를 수정했습니다.");
+            } catch (Exception e) {
+                Log.w("YoutubeMusicMate", "Retag failed", e);
+                toast(MusicEngine.describe(e));
+            }
+        }, "musicmate-retag");
+        thread.start();
+    }
+
+    void deleteSongFile(String id) {
+        AudioLibrary.Song song = AudioLibrary.get(context).find(id);
+        if (song == null) {
+            toast("곡 정보를 찾을 수 없습니다.");
+            return;
+        }
+        Uri uri = song.uri();
+        Thread thread = new Thread(() -> {
+            if (engine.deleteFile(uri)) {
+                AudioLibrary.get(context).remove(id);
+                toast("파일을 삭제했습니다.");
+            } else {
+                toast("파일을 삭제하지 못했습니다. 저장 폴더 권한을 확인해 주세요.");
+            }
+        }, "musicmate-delete-file");
+        thread.start();
+    }
+
+    private void toast(String message) {
+        main.post(() -> Toast.makeText(context, message, Toast.LENGTH_SHORT).show());
     }
 
     void cancelDownload(String id) {

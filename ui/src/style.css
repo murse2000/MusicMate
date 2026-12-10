@@ -136,6 +136,22 @@ footer { display: flex; align-items: center; justify-content: center; gap: 7px; 
   border: 1px solid var(--stroke); background: #ffffff0d; color: #fff7fa;
 }
 .exit-actions .exit-confirm { background: #ff9cba; border-color: #ff9cba; color: #291322; }
+.song-action-list { display: grid; gap: 9px; margin-top: 18px; }
+.song-action-list button {
+  display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 48px;
+  border-radius: 16px; border: 1px solid var(--stroke); background: #ffffff0d; color: #fff7fa;
+  font-size: 15px; font-weight: 700;
+}
+.song-action-list button.danger { color: #ffb6c6; border-color: #ff9cba55; background: #ff9cba14; }
+.tag-edit-card label { display: grid; gap: 6px; text-align: left; font-size: 12px; color: var(--muted); margin-top: 12px; }
+.tag-edit-card input {
+  min-width: 0; width: 100%; border: 1px solid #ffe2f024; border-radius: 11px;
+  background: #100c1575; padding: 10px 11px; color: #fff6fa; font-size: 15px;
+}
+.tag-edit-card input:focus { border-color: #ffabc5; outline: none; }
+.danger-icon { background: #e5484d26 !important; color: #ff8f8f !important; border-color: #e5484d59 !important; }
+.delete-confirm-btn { background: #e5484d !important; border-color: #e5484d !important; color: #fff !important; }
+.song-main, .song-row { -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }
 .theme-panel { padding: 17px; margin-bottom: 13px; }
 .theme-panel h2 { margin-bottom: 5px; }
 .theme-hint { color: var(--muted); font-size: 12px; }

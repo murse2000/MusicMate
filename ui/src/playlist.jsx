@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown, ArrowLeft, ArrowUp, AudioLines, ChevronRight, Disc3, Heart, ListMusic,
   Music2, Pencil, Play, Plus, Search, Trash2, UserRound, X,
@@ -15,6 +15,9 @@ export function Library({ library, playback, savedPlaylist }) {
   const [detail, setDetail] = useState(null);
   const [editing, setEditing] = useState(null);
   const [query, setQuery] = useState('');
+  const [actionSong, setActionSong] = useState(null);
+  const [tagEdit, setTagEdit] = useState(null);
+  const [deleteSong, setDeleteSong] = useState(null);
   const { songs, playlists, favorites } = library;
   const songMap = useMemo(() => new Map(songs.map((song) => [song.id, song])), [songs]);
   const list = detail?.type === 'playlist' ? playlists.find((entry) => entry.id === detail.id) : null;
@@ -97,17 +100,99 @@ export function Library({ library, playback, savedPlaylist }) {
         : visible.length > 0 ? <ul className="panel song-list" aria-label="음원 목록">
           {visible.map((song) => <SongRow key={song.id} song={song} favorite={favoritesSet.has(song.id)}
             playing={playback.id === song.id && playback.playing} active={playback.id === song.id}
-            enabled={Boolean(playback.ready)} allowRemove={!activeDetail && category === 'all'} play={play} />)}
+            enabled={Boolean(playback.ready)} allowRemove={!activeDetail && category === 'all'} play={play}
+            onLongPress={(target) => setActionSong(target)} />)}
         </ul> : <LibraryEmpty text={term ? '검색 결과가 없습니다.' : category === 'favorites' ? '즐겨찾기에 넣은 곡이 없습니다.'
           : activeDetail ? '아직 이 목록에 저장된 곡이 없습니다.' : '다운로드한 MP3가 여기에 표시됩니다.'} />}
+
+      {actionSong && (
+        <div className="exit-overlay" onClick={() => setActionSong(null)}>
+          <div className="exit-card" role="alertdialog" aria-modal="true" aria-label="곡 메뉴" onClick={(event) => event.stopPropagation()}>
+            <span className="exit-icon"><Music2 size={22} aria-hidden="true" /></span>
+            <h2>{actionSong.title}</h2>
+            <p>{actionSong.artist || '가수 미상'}</p>
+            <div className="song-action-list">
+              <button type="button" onClick={() => {
+                setTagEdit({ id: actionSong.id, title: actionSong.title, artist: actionSong.artist || '', album: actionSong.album || '' });
+                setActionSong(null);
+              }}><Pencil size={18} aria-hidden="true" /> 태그 정보 수정</button>
+              <button type="button" className="danger" onClick={() => { setDeleteSong(actionSong); setActionSong(null); }}>
+                <Trash2 size={18} aria-hidden="true" /> 파일 삭제
+              </button>
+              <button type="button" onClick={() => setActionSong(null)}>취소</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {tagEdit && (
+        <form className="exit-overlay" aria-label="태그 정보 수정" onSubmit={(event) => {
+          event.preventDefault();
+          if (tagEdit.title.trim()) { send('updateTags', tagEdit); setTagEdit(null); }
+        }} onClick={() => setTagEdit(null)}>
+          <div className="exit-card tag-edit-card" onClick={(event) => event.stopPropagation()}>
+            <h2>태그 정보 수정</h2>
+            {Object.entries({ title: '곡명', artist: '가수', album: '앨범' }).map(([field, label]) => (
+              <label key={field}>{label}
+                <input value={tagEdit[field]} maxLength={500} required={field === 'title'}
+                  onFocus={(event) => setTimeout(() => event.target.scrollIntoView({ block: 'center' }), 350)}
+                  onChange={(event) => setTagEdit({ ...tagEdit, [field]: event.target.value })} />
+              </label>
+            ))}
+            <div className="exit-actions">
+              <button type="button" onClick={() => setTagEdit(null)}>취소</button>
+              <button type="submit" className="exit-confirm" disabled={!tagEdit.title.trim()}>저장</button>
+            </div>
+          </div>
+        </form>
+      )}
+
+      {deleteSong && (
+        <div className="exit-overlay" onClick={() => setDeleteSong(null)}>
+          <div className="exit-card" role="alertdialog" aria-modal="true" aria-label="파일 삭제 확인" onClick={(event) => event.stopPropagation()}>
+            <span className="exit-icon danger-icon"><Trash2 size={22} aria-hidden="true" /></span>
+            <h2>파일을 삭제할까요?</h2>
+            <p>{deleteSong.title} 파일을 기기에서 완전히 삭제합니다.</p>
+            <div className="exit-actions">
+              <button type="button" onClick={() => setDeleteSong(null)}>취소</button>
+              <button type="button" className="delete-confirm-btn" onClick={() => { send('deleteSongFile', { id: deleteSong.id }); setDeleteSong(null); }}>삭제</button>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 }
 
-function SongRow({ song, favorite, active, playing, enabled, allowRemove, play }) {
+function SongRow({ song, favorite, active, playing, enabled, allowRemove, play, onLongPress }) {
+  const pressTimer = useRef(null);
+  const longPressed = useRef(false);
+
+  function pressStart() {
+    longPressed.current = false;
+    pressTimer.current = setTimeout(() => {
+      longPressed.current = true;
+      navigator.vibrate?.(15);
+      onLongPress?.(song);
+    }, 550);
+  }
+
+  function pressEnd() {
+    if (pressTimer.current) {
+      clearTimeout(pressTimer.current);
+      pressTimer.current = null;
+    }
+  }
+
   return (
     <li className="song-row" data-active={active}>
-      <button type="button" className="song-main" aria-current={active || undefined} disabled={!enabled} onClick={() => play(song.id)}>
+      <button type="button" className="song-main" aria-current={active || undefined} disabled={!enabled}
+        onPointerDown={pressStart} onPointerUp={pressEnd} onPointerLeave={pressEnd} onPointerCancel={pressEnd}
+        onContextMenu={(event) => { event.preventDefault(); onLongPress?.(song); }}
+        onClick={() => {
+          if (longPressed.current) { longPressed.current = false; return; }
+          play(song.id);
+        }}>
         <span className="row-art"><Cover song={song} className="song-cover" />
           {playing && <span className="playing-marker"><AudioLines size={15} aria-hidden="true" /></span>}
         </span>

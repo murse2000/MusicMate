@@ -389,6 +389,144 @@ final class MusicEngine {
         return new Saved(uri, displayName(resolver, uri, name), cover + " · " + lyrics.notice(), lyrics.synced());
     }
 
+    Uri retag(Uri sourceUri, Track edited) throws Exception {
+        initialize();
+        checkCancellation();
+        TrackDetails details = new TrackDetails(context);
+        AudioLibrary.Song probe = new AudioLibrary.Song(
+                "retag-" + sourceUri.hashCode(), sourceUri, edited.title(), edited.artist(), edited.album(), 0, 0);
+        byte[] cover = details.artwork(probe);
+        String lyricsText = details.lyrics(sourceUri);
+        Track withCover = new Track(edited.url(), edited.title(), edited.artist(), edited.album(),
+                edited.duration(), cover.length == 0 ? null : cover, "");
+        File temp = File.createTempFile("retag-", ".mp3", context.getCacheDir());
+        try {
+            ContentResolver resolver = context.getContentResolver();
+            try (InputStream in = resolver.openInputStream(sourceUri);
+                 OutputStream out = Files.newOutputStream(temp.toPath())) {
+                if (in == null) throw new IOException("파일을 읽을 수 없습니다.");
+                byte[] header = new byte[10];
+                int read = 0;
+                while (read < 10) {
+                    int count = in.read(header, read, 10 - read);
+                    if (count < 0) break;
+                    read += count;
+                }
+                Id3Tag.write(out, withCover, lyricsText);
+                if (read == 10) skipFully(in, oldTagLength(header));
+                byte[] buffer = new byte[64 * 1024];
+                int count;
+                while ((count = in.read(buffer)) != -1) {
+                    checkCancellation();
+                    out.write(buffer, 0, count);
+                }
+            }
+            checkCancellation();
+            return copyRetagged(temp, sourceUri, filename(edited));
+        } finally {
+            temp.delete();
+        }
+    }
+
+    private static long oldTagLength(byte[] header) {
+        if (header.length < 10 || header[0] != 'I' || header[1] != 'D' || header[2] != '3') return 0;
+        long size = ((header[6] & 0x7fL) << 21) | ((header[7] & 0x7fL) << 14)
+                | ((header[8] & 0x7fL) << 7) | (header[9] & 0x7fL);
+        return 10 + size + ((header[5] & 0x10) != 0 ? 10 : 0);
+    }
+
+    private static void skipFully(InputStream in, long count) throws IOException {
+        long remaining = count;
+        while (remaining > 0) {
+            long skipped = in.skip(remaining);
+            if (skipped <= 0) {
+                if (in.read() < 0) break;
+                skipped = 1;
+            }
+            remaining -= skipped;
+        }
+    }
+
+    private Uri copyRetagged(File temp, Uri sourceUri, String newName) throws Exception {
+        ContentResolver resolver = context.getContentResolver();
+        String authority = sourceUri.getAuthority() == null ? "" : sourceUri.getAuthority();
+        if (authority.contains("media")) {
+            String relativePath = DOWNLOAD_PATH;
+            try (Cursor cursor = resolver.query(sourceUri,
+                    new String[] { MediaStore.Downloads.RELATIVE_PATH }, null, null, null)) {
+                if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) {
+                    relativePath = cursor.getString(0);
+                }
+            }
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.Downloads.DISPLAY_NAME, newName);
+            values.put(MediaStore.Downloads.MIME_TYPE, "audio/mpeg");
+            values.put(MediaStore.Downloads.RELATIVE_PATH, relativePath);
+            values.put(MediaStore.Downloads.IS_PENDING, 1);
+            Uri created = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+            if (created == null) throw new IOException("새 파일을 만들지 못했습니다.");
+            boolean committed = false;
+            try {
+                try (OutputStream out = resolver.openOutputStream(created, "w");
+                     InputStream in = Files.newInputStream(temp.toPath())) {
+                    if (out == null) throw new IOException("새 파일을 열지 못했습니다.");
+                    copyFully(in, out);
+                }
+                ContentValues done = new ContentValues();
+                done.put(MediaStore.Downloads.IS_PENDING, 0);
+                if (resolver.update(created, done, null, null) != 1) {
+                    throw new IOException("MP3 저장을 완료하지 못했습니다.");
+                }
+                committed = true;
+            } finally {
+                if (!committed) {
+                    try { resolver.delete(created, null, null); } catch (RuntimeException ignored) { }
+                }
+            }
+            resolver.delete(sourceUri, null, null);
+            return created;
+        }
+        DocumentFile source = DocumentFile.fromSingleUri(context, sourceUri);
+        DocumentFile parent = source == null ? null : source.getParentFile();
+        if (parent != null && parent.canWrite()) {
+            DocumentFile created = parent.createFile("audio/mpeg", newName);
+            if (created != null) {
+                try (OutputStream out = resolver.openOutputStream(created.getUri(), "w");
+                     InputStream in = Files.newInputStream(temp.toPath())) {
+                    if (out == null) throw new IOException("새 파일을 열지 못했습니다.");
+                    copyFully(in, out);
+                }
+                source.delete();
+                return created.getUri();
+            }
+        }
+        try (OutputStream out = resolver.openOutputStream(sourceUri, "wt");
+             InputStream in = Files.newInputStream(temp.toPath())) {
+            if (out == null) throw new IOException("파일을 열지 못했습니다.");
+            copyFully(in, out);
+        }
+        return sourceUri;
+    }
+
+    private static void copyFully(InputStream in, OutputStream out) throws IOException {
+        byte[] buffer = new byte[64 * 1024];
+        int count;
+        while ((count = in.read(buffer)) != -1) out.write(buffer, 0, count);
+    }
+
+    boolean deleteFile(Uri uri) {
+        try {
+            String authority = uri.getAuthority() == null ? "" : uri.getAuthority();
+            if (authority.contains("media")) {
+                return context.getContentResolver().delete(uri, null, null) > 0;
+            }
+            DocumentFile document = DocumentFile.fromSingleUri(context, uri);
+            return document != null && document.delete();
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
     private static String displayName(ContentResolver resolver, Uri uri, String fallback) {
         try (Cursor cursor = resolver.query(uri, new String[] { OpenableColumns.DISPLAY_NAME }, null, null, null)) {
             if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) return cursor.getString(0);

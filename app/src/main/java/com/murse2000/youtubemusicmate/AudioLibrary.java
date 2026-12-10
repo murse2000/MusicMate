@@ -162,6 +162,13 @@ final class AudioLibrary {
         persist();
     }
 
+    synchronized void updateTags(String id, String title, String artist, String album, Uri uri) {
+        Song old = songs.get(id);
+        if (old == null) return;
+        songs.put(id, new Song(id, uri, title, artist, album, old.duration(), old.addedAt()));
+        persist();
+    }
+
     synchronized void remove(String id) {
         if (songs.remove(id) == null) return;
         removed.add(id);
