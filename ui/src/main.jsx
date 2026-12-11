@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { AudioLines, Download, House, ListMusic, Power } from 'lucide-react';
+import { AudioLines, Download, House, ListMusic, Power, Settings } from 'lucide-react';
 import { GlassTabs } from './vendor/liquid-glass/glass-tabs';
 import { DownloadScreen, useDownload } from './download';
 import { Library } from './playlist';
 import { Player } from './player';
+import { SettingsScreen } from './settings';
 import { send } from './music-ui';
 import recordArt from './record.png';
 import './style.css';
@@ -13,6 +14,7 @@ const tabs = [
   { value: 'home', label: '홈', icon: <House aria-hidden="true" /> },
   { value: 'playlist', label: '재생목록', icon: <ListMusic aria-hidden="true" /> },
   { value: 'download', label: '다운로드', icon: <Download aria-hidden="true" /> },
+  { value: 'settings', label: '설정', icon: <Settings aria-hidden="true" /> },
 ];
 
 function App() {
@@ -157,6 +159,7 @@ function App() {
           lyricsCandidates={download.state.lyricsCandidates} lyricsSearching={download.state.lyricsSearching}
           bulkLyrics={download.state.bulkLyrics} /></div>
         <DownloadScreen download={download} active={tab === 'download'} />
+        {tab === 'settings' && <SettingsScreen state={download.state} />}
       </main>
       {exitShow && (
         <div className="exit-overlay" role="alertdialog" aria-modal="true" aria-label="앱 종료 확인">

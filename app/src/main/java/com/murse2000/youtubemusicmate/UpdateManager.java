@@ -67,21 +67,44 @@ final class UpdateManager {
     static void checkOnLaunch(Activity activity) {
         if (checkedThisProcess) return;
         checkedThisProcess = true;
-        String repo = "murse2000/MusicMate";
+        check(activity, false);
+    }
+
+    static void checkNow(Activity activity) {
+        check(activity, true);
+    }
+
+    private static void check(Activity activity, boolean manual) {
         Thread thread = new Thread(() -> {
             try {
-                ReleaseInfo info = fetchLatest(repo);
-                if (info == null) return;
-                if (!isNewer(info.version, BuildConfig.VERSION_NAME)) return;
-                SharedPreferences prefs = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-                if (info.version.equals(prefs.getString(KEY_SKIPPED, ""))) return;
+                ReleaseInfo info = fetchLatest("murse2000/MusicMate");
+                if (info == null) {
+                    if (manual) toast(activity, "업데이트 확인에 실패했습니다. 네트워크를 확인해 주세요.");
+                    return;
+                }
+                if (!isNewer(info.version, BuildConfig.VERSION_NAME)) {
+                    if (manual) toast(activity, "이미 최신 버전입니다. (현재 " + BuildConfig.VERSION_NAME + ")");
+                    return;
+                }
+                if (!manual) {
+                    SharedPreferences prefs = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+                    if (info.version.equals(prefs.getString(KEY_SKIPPED, ""))) return;
+                }
                 activity.runOnUiThread(() -> showUpdateDialog(activity, info));
             } catch (Exception ignored) {
-                // 업데이트 확인 실패는 무시한다.
+                if (manual) toast(activity, "업데이트 확인에 실패했습니다. 네트워크를 확인해 주세요.");
             }
         });
         thread.setName("app-update-check");
         thread.start();
+    }
+
+    private static void toast(Activity activity, String message) {
+        activity.runOnUiThread(() -> {
+            if (!activity.isFinishing() && !activity.isDestroyed()) {
+                Toast.makeText(activity, message, Toast.LENGTH_LONG).show();
+            }
+        });
     }
 
     private static ReleaseInfo fetchLatest(String repo) throws Exception {

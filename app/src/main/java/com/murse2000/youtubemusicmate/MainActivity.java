@@ -445,6 +445,7 @@ public final class MainActivity extends Activity {
                         case "clearQueue" -> session.clearQueue();
                         case "setAaTheme" -> session.setAaTheme(data.optString("theme"));
                         case "setBgEffect" -> session.setBgEffect(data.optString("effect"));
+                        case "checkUpdate" -> UpdateManager.checkNow(MainActivity.this);
                         case "exitApp" -> finish();
                         case "cancel" -> session.cancel();
                         case "folder" -> chooseFolder();

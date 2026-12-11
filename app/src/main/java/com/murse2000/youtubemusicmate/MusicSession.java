@@ -99,6 +99,7 @@ final class MusicSession {
                     .put("message", message).put("tone", tone).put("progress", progress)
                     .put("aaTheme", preferences.getString("aaTheme", "auto"))
                     .put("bgEffect", preferences.getString("bgEffect", "none"))
+                    .put("appVersion", BuildConfig.VERSION_NAME)
                     .put("lyricsSearching", lyricsSearching)
                     .put("bulkLyrics", new JSONObject()
                             .put("running", bulkRunning).put("done", bulkDone).put("total", bulkTotal))
