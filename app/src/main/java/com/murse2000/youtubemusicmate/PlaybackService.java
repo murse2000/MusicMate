@@ -5,8 +5,6 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
 import android.os.Process;
 
 import androidx.media3.common.AudioAttributes;
@@ -100,12 +98,6 @@ public final class PlaybackService extends MediaLibraryService {
     private final SharedPreferences.OnSharedPreferenceChangeListener themeListener = (prefs, key) -> {
         if ("bgEffect".equals(key) || "aaTheme".equals(key)) refreshArtwork();
     };
-    private final Handler fxHandler = new Handler(Looper.getMainLooper());
-    private final Runnable fxTick = this::fxTick;
-    private boolean fxRunning;
-    private int fxFrame;
-    private int gearheadControllers;
-
     @Override
     public void onCreate() {
         super.onCreate();
@@ -125,7 +117,6 @@ public final class PlaybackService extends MediaLibraryService {
             public void onEvents(Player source, Player.Events events) {
                 if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_IS_PLAYING_CHANGED,
                         Player.EVENT_POSITION_DISCONTINUITY)) rememberPosition();
-                if (events.contains(Player.EVENT_IS_PLAYING_CHANGED)) maybeStartFx();
                 if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) {
                     updateFavoriteButton();
                     recordCurrentPlay();
@@ -142,20 +133,8 @@ public final class PlaybackService extends MediaLibraryService {
         Player mediaPlayer = new ForwardingPlayer(player) {
             @Override public MediaMetadata getMediaMetadata() {
                 MediaMetadata metadata = super.getMediaMetadata();
-                if (metadata.artworkUri == null && metadata.artworkData == null) return metadata;
-                MediaMetadata.Builder builder = metadata.buildUpon().setArtworkData(null, null);
-                if (fxRunning && gearheadControllers > 0) {
-                    MediaItem current = player.getCurrentMediaItem();
-                    if (current != null) {
-                        String songId = current.mediaId.contains("/") ? trackId(current.mediaId) : current.mediaId;
-                        AudioLibrary.Song currentSong = library.find(songId);
-                        if (currentSong != null) {
-                            builder.setArtworkUri(PlaybackArtworkProvider.uri(
-                                    PlaybackService.this, currentSong, fxFrame));
-                        }
-                    }
-                }
-                return builder.build();
+                if (metadata.artworkUri == null || metadata.artworkData == null) return metadata;
+                return metadata.buildUpon().setArtworkData(null, null).build();
             }
         };
         session = new MediaLibrarySession.Builder(this, mediaPlayer, new BrowserCallback())
@@ -173,8 +152,6 @@ public final class PlaybackService extends MediaLibraryService {
 
     @Override
     public void onDestroy() {
-        fxHandler.removeCallbacks(fxTick);
-        fxRunning = false;
         getSharedPreferences("music", MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(themeListener);
         library.removeListener(libraryListener);
         rememberPosition();
@@ -218,46 +195,6 @@ public final class PlaybackService extends MediaLibraryService {
         updateFavoriteButton();
     }
 
-    // 차량 화면 배경도 아트워크에서 만들어지므로, 효과 애니메이션 프레임을 주기적으로 갈아끼운다.
-    private boolean fxWanted() {
-        if (player == null || gearheadControllers <= 0 || !player.getPlayWhenReady()
-                || player.getPlaybackState() == Player.STATE_ENDED) return false;
-        String effect = getSharedPreferences("music", MODE_PRIVATE).getString("bgEffect", "none");
-        if (effect == null || effect.equals("none")) return false;
-        MediaItem current = player.getCurrentMediaItem();
-        if (current == null) return false;
-        String songId = current.mediaId.contains("/") ? trackId(current.mediaId) : current.mediaId;
-        return library.find(songId) != null;
-    }
-
-    private void maybeStartFx() {
-        fxHandler.post(() -> {
-            if (fxRunning || !fxWanted()) return;
-            fxRunning = true;
-            fxHandler.postDelayed(fxTick, 1500);
-        });
-    }
-
-    private void fxTick() {
-        if (!fxWanted()) {
-            fxRunning = false;
-            return;
-        }
-        fxFrame++;
-        MediaItem current = player.getCurrentMediaItem();
-        String songId = current.mediaId.contains("/") ? trackId(current.mediaId) : current.mediaId;
-        AudioLibrary.Song song = library.find(songId);
-        if (song != null) {
-            int index = player.getCurrentMediaItemIndex();
-            long position = player.getCurrentPosition();
-            MediaMetadata metadata = current.mediaMetadata.buildUpon()
-                    .setArtworkUri(PlaybackArtworkProvider.uri(this, song, fxFrame)).build();
-            player.replaceMediaItem(index, current.buildUpon().setMediaMetadata(metadata).build());
-            if (position > 0) player.seekTo(index, position);
-        }
-        fxHandler.postDelayed(fxTick, 1500);
-    }
-
     // 배경 테마/효과가 바뀌면 차량 화면의 목록과 재생 중인 곡 아트워크를 갱신한다.
     private void refreshArtwork() {
         if (session == null || player == null) return;
@@ -283,7 +220,6 @@ public final class PlaybackService extends MediaLibraryService {
         boolean hasUri = current.localConfiguration != null && current.localConfiguration.uri != null;
         player.replaceMediaItem(index, item(song, hasUri, current.mediaId));
         if (position > 0) player.seekTo(index, position);
-        maybeStartFx();
     }
 
     private void updateBrowseGroups() {
@@ -324,10 +260,6 @@ public final class PlaybackService extends MediaLibraryService {
     private final class BrowserCallback implements MediaLibrarySession.Callback {
         @Override
         public MediaSession.ConnectionResult onConnect(MediaSession mediaSession, MediaSession.ControllerInfo controller) {
-            if ("com.google.android.projection.gearhead".equals(controller.getPackageName())) {
-                gearheadControllers++;
-                maybeStartFx();
-            }
             if (canEditFavorites(controller)) {
                 return new MediaSession.ConnectionResult.AcceptedResultBuilder(mediaSession)
                         .setAvailableSessionCommands(MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
@@ -339,14 +271,6 @@ public final class PlaybackService extends MediaLibraryService {
                 return MediaLibrarySession.Callback.super.onConnect(mediaSession, controller);
             }
             return MediaSession.ConnectionResult.reject();
-        }
-
-        @Override
-        public void onDisconnected(MediaSession mediaSession, MediaSession.ControllerInfo controller) {
-            if ("com.google.android.projection.gearhead".equals(controller.getPackageName())) {
-                gearheadControllers = Math.max(0, gearheadControllers - 1);
-            }
-            MediaLibrarySession.Callback.super.onDisconnected(mediaSession, controller);
         }
 
         @Override
