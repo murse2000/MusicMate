@@ -49,6 +49,7 @@ final class UpdateManager {
     private static final String PREFS = "update_prefs";
     private static final String KEY_SKIPPED = "skipped_version";
     private static final String CHANNEL_ID = "app_updates";
+    private static final String CHANNEL_DONE_ID = "app_updates_done";
     private static final int NOTIFICATION_ID = 42001;
     private static volatile boolean checkedThisProcess;
 
@@ -321,15 +322,14 @@ final class UpdateManager {
             downloaded[0] = file;
             handler.post(() -> {
                 if (activity.isFinishing() || activity.isDestroyed()) return;
-                status.setText("다운로드 완료. 설치를 시작합니다…");
+                status.setText("다운로드 완료. [지금 설치]를 눌러주세요.");
                 progress.setProgress(100);
                 if (dialog.getButton(AlertDialog.BUTTON_POSITIVE) != null) {
                     dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
                 }
                 Toast.makeText(activity, "업데이트 다운로드 완료", Toast.LENGTH_SHORT).show();
-                // 안내창이 아직 화면에 떠 있는 동안 설치를 실행해야 차단되지 않는다.
-                launchInstaller(activity, file);
-                dialog.dismiss();
+                // 자동으로 닫지 않고 설치 버튼을 기다린다. 자리를 비운 경우를 대비해 알림으로도 안내한다.
+                showInstallNotification(activity, file);
             });
         } catch (Exception e) {
             file.delete();
@@ -343,40 +343,43 @@ final class UpdateManager {
         }
     }
 
+    private static Intent installerIntent(Activity activity, File file) {
+        Uri uri = FileProvider.getUriForFile(activity,
+                activity.getPackageName() + ".updates", file);
+        Intent intent = new Intent(Intent.ACTION_VIEW);
+        intent.setDataAndType(uri, "application/vnd.android.package-archive");
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+        return intent;
+    }
+
     private static void launchInstaller(Activity activity, File file) {
         try {
-            Uri uri = FileProvider.getUriForFile(activity,
-                    activity.getPackageName() + ".updates", file);
-            Intent intent = new Intent(Intent.ACTION_VIEW);
-            intent.setDataAndType(uri, "application/vnd.android.package-archive");
-            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-            if (activity.hasWindowFocus()) {
-                activity.startActivity(intent);
-            } else {
-                // 화면에 없을 때는 알림을 눌러 설치하도록 안내한다.
-                PendingIntent pending = PendingIntent.getActivity(activity, 0, intent,
-                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-                NotificationManager manager = (NotificationManager)
-                        activity.getSystemService(Context.NOTIFICATION_SERVICE);
-                if (manager != null) {
-                    manager.createNotificationChannel(new NotificationChannel(
-                            CHANNEL_ID, "앱 업데이트", NotificationManager.IMPORTANCE_LOW));
-                    Notification notification = new Notification.Builder(activity, CHANNEL_ID)
-                            .setSmallIcon(android.R.drawable.stat_sys_download_done)
-                            .setContentTitle("업데이트 다운로드 완료")
-                            .setContentText("눌러서 설치를 시작하세요.")
-                            .setContentIntent(pending)
-                            .setAutoCancel(true)
-                            .build();
-                    manager.notify(NOTIFICATION_ID, notification);
-                    return;
-                }
-                activity.startActivity(intent);
-            }
+            activity.startActivity(installerIntent(activity, file));
+            cancelNotification(activity);
         } catch (RuntimeException e) {
-            Toast.makeText(activity, "설치 화면을 열 수 없습니다.", Toast.LENGTH_LONG).show();
-        } finally {
-            if (activity.hasWindowFocus()) cancelNotification(activity);
+            showInstallNotification(activity, file);
+            Toast.makeText(activity, "설치 화면을 열 수 없어 알림으로 안내합니다.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private static void showInstallNotification(Activity activity, File file) {
+        try {
+            PendingIntent pending = PendingIntent.getActivity(activity, 0, installerIntent(activity, file),
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            NotificationManager manager = (NotificationManager)
+                    activity.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager == null) return;
+            manager.createNotificationChannel(new NotificationChannel(
+                    CHANNEL_DONE_ID, "앱 업데이트", NotificationManager.IMPORTANCE_DEFAULT));
+            Notification notification = new Notification.Builder(activity, CHANNEL_DONE_ID)
+                    .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                    .setContentTitle("업데이트 다운로드 완료")
+                    .setContentText("눌러서 설치를 시작하세요.")
+                    .setContentIntent(pending)
+                    .setAutoCancel(true)
+                    .build();
+            manager.notify(NOTIFICATION_ID, notification);
+        } catch (RuntimeException ignored) {
         }
     }
 
