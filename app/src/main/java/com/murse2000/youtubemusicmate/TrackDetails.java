@@ -80,17 +80,21 @@ final class TrackDetails {
                     "bubbles", "aurora", "sparkles", "leaves", "confetti"));
 
     byte[] squareArtwork(AudioLibrary.Song song) {
-        String theme = aaTheme();
-        String effect = bgEffect();
-        String key = "square:" + theme + ":" + effect + ":" + song.id();
+        return squareArtwork(song, aaTheme(), bgEffect(), 0);
+    }
+
+    byte[] squareArtwork(AudioLibrary.Song song, String theme, String effect, int frame) {
+        String resolvedTheme = theme != null && THEMES.containsKey(theme) ? theme : aaTheme();
+        String resolvedEffect = effect != null && EFFECTS.contains(effect) ? effect : bgEffect();
+        String key = "square:" + resolvedTheme + ":" + resolvedEffect + ":" + frame + ":" + song.id();
         byte[] cached = artwork.get(key);
         if (cached != null) return cached;
-        byte[] result = brandedArtwork(song, theme, effect);
+        byte[] result = brandedArtwork(song, resolvedTheme, resolvedEffect, frame);
         artwork.put(key, result);
         return result;
     }
 
-    private byte[] brandedArtwork(AudioLibrary.Song song, String theme, String effect) {
+    private byte[] brandedArtwork(AudioLibrary.Song song, String theme, String effect, int frame) {
         int[] palette = THEMES.get(theme);
         int size = 640;
         Bitmap out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
@@ -105,16 +109,17 @@ final class TrackDetails {
                 canvas.drawBitmap(source, new Rect(left, top, left + crop, top + crop),
                         new Rect(0, 0, size, size), new Paint(Paint.FILTER_BITMAP_FLAG));
                 if (!theme.equals("auto")) {
+                    // 차량 화면 배경은 아트워크의 평균 색상으로 만들어지므로 테마색 비중을 높게 덮는다.
                     Paint wash = new Paint();
                     wash.setShader(new LinearGradient(0, 0, 0, size,
-                            withAlpha(palette[0], 110), withAlpha(palette[1], 70), Shader.TileMode.CLAMP));
+                            withAlpha(palette[0], 205), withAlpha(palette[1], 195), Shader.TileMode.CLAMP));
                     canvas.drawRect(0, 0, size, size, wash);
                 }
             } else {
                 drawPosterBackground(canvas, palette, theme);
             }
             if (theme.equals("christmas")) drawGarland(canvas);
-            drawEffect(canvas, song, effect);
+            drawEffect(canvas, song, effect, frame);
             drawBottomGradient(canvas, size);
             if (!theme.equals("christmas")) {
                 TextPaint brand = new TextPaint(Paint.ANTI_ALIAS_FLAG);
@@ -163,7 +168,7 @@ final class TrackDetails {
         canvas.drawCircle(centerX, centerY, 11f, hole);
     }
 
-    private void drawEffect(Canvas canvas, AudioLibrary.Song song, String effect) {
+    private void drawEffect(Canvas canvas, AudioLibrary.Song song, String effect, int frame) {
         int size = canvas.getWidth();
         java.util.Random random = new java.util.Random(song.id().hashCode() * 31L + effect.hashCode());
         switch (effect) {
@@ -171,7 +176,10 @@ final class TrackDetails {
                 Paint snow = new Paint(Paint.ANTI_ALIAS_FLAG);
                 snow.setColor(withAlpha(Color.WHITE, 225));
                 for (int i = 0; i < 46; i++) {
-                    canvas.drawCircle(random.nextInt(size), random.nextInt(size), 2f + random.nextInt(4), snow);
+                    float x = random.nextInt(size);
+                    float y = wrap(random.nextInt(size) + frame * (7f + (i % 5) * 2f), size);
+                    float sway = (float) Math.sin(frame * 0.4 + i * 1.7) * 6f;
+                    canvas.drawCircle(x + sway, y, 2f + random.nextInt(4), snow);
                 }
                 break;
             }
@@ -180,8 +188,8 @@ final class TrackDetails {
                 rain.setStrokeWidth(2f);
                 rain.setColor(withAlpha(0xFFCFE8FF, 150));
                 for (int i = 0; i < 90; i++) {
-                    float x = random.nextInt(size);
-                    float y = random.nextInt(size);
+                    float x = wrap(random.nextInt(size) - frame * 5f, size);
+                    float y = wrap(random.nextInt(size) + frame * 52f, size + 40) - 20f;
                     float length = 12f + random.nextInt(14);
                     canvas.drawLine(x, y, x - 4f, y + length, rain);
                 }
@@ -209,7 +217,8 @@ final class TrackDetails {
                         x = random.nextInt(size);
                         y = random.nextInt(size);
                     }
-                    star.setColor(withAlpha(Color.WHITE, 150 + random.nextInt(106)));
+                    int alpha = (int) (165 + (Math.sin(frame * 1.2 + i * 1.7) + 1) / 2 * 90);
+                    star.setColor(withAlpha(Color.WHITE, alpha));
                     canvas.drawCircle(x, y, 1.2f + random.nextFloat() * 2.2f, star);
                 }
                 break;
@@ -218,13 +227,14 @@ final class TrackDetails {
                 Paint petal = new Paint(Paint.ANTI_ALIAS_FLAG);
                 petal.setColor(withAlpha(0xFFFFC7D6, 215));
                 for (int i = 0; i < 26; i++) {
-                    float x = random.nextInt(size);
-                    float y = random.nextInt(size);
+                    float x = random.nextInt(size) + (float) Math.sin(frame * 0.5 + i * 1.3) * 10f;
+                    float y = wrap(random.nextInt(size) + frame * 11f, size + 24) - 12f;
                     float w = 10f + random.nextInt(10);
                     float h = w * 0.62f;
+                    int rot = random.nextInt(360) + frame * 7;
                     canvas.save();
                     canvas.translate(x, y);
-                    canvas.rotate(random.nextInt(360));
+                    canvas.rotate(rot);
                     canvas.drawOval(-w / 2f, -h / 2f, w / 2f, h / 2f, petal);
                     canvas.restore();
                 }
@@ -235,10 +245,11 @@ final class TrackDetails {
                 glow.setColor(0xFFE8FF9A);
                 glow.setShadowLayer(12f, 0, 0, 0xFFD8FF7A);
                 for (int i = 0; i < 22; i++) {
-                    float x = random.nextInt(size);
-                    float y = random.nextInt(size);
-                    glow.setAlpha(140 + random.nextInt(116));
-                    canvas.drawCircle(x, y, 2.5f + random.nextFloat() * 1.8f, glow);
+                    float x = random.nextInt(size) + (float) Math.sin(frame * 0.6 + i * 2.0) * 20f;
+                    float y = random.nextInt(size) + (float) Math.cos(frame * 0.45 + i * 1.4) * 16f;
+                    float pulse = 0.85f + (float) Math.sin(frame * 0.8 + i * 1.1) * 0.3f;
+                    glow.setAlpha((int) (140 + (Math.sin(frame * 0.9 + i * 2.3) + 1) / 2 * 115));
+                    canvas.drawCircle(x, y, (2.5f + random.nextFloat() * 1.8f) * pulse, glow);
                 }
                 break;
             }
@@ -250,7 +261,7 @@ final class TrackDetails {
                 highlight.setColor(withAlpha(Color.WHITE, 200));
                 for (int i = 0; i < 26; i++) {
                     float x = random.nextInt(size);
-                    float y = random.nextInt(size);
+                    float y = wrap(random.nextInt(size) - frame * 9f, size + 48) - 24f;
                     float r = 6f + random.nextFloat() * 15f;
                     bubble.setColor(withAlpha(Color.WHITE, 120 + random.nextInt(90)));
                     canvas.drawCircle(x, y, r, bubble);
@@ -262,12 +273,15 @@ final class TrackDetails {
                 float[][] bands = { { 0.30f, 0xFF7CFFB2, 95 }, { 0.48f, 0xFF4DD0E1, 80 }, { 0.64f, 0xFFB388FF, 70 } };
                 Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
                 paint.setMaskFilter(new BlurMaskFilter(28f, BlurMaskFilter.Blur.NORMAL));
-                for (float[] band : bands) {
+                for (int b = 0; b < bands.length; b++) {
+                    float[] band = bands[b];
+                    float drift = (float) Math.sin(frame * 0.3 + b * 1.6) * 36f;
+                    float glow = 0.75f + (float) Math.sin(frame * 0.4 + b * 1.3) * 0.25f;
                     canvas.save();
-                    canvas.translate(size / 2f, size * band[0]);
+                    canvas.translate(size / 2f + drift, size * band[0]);
                     canvas.rotate(-16f);
                     paint.setShader(new LinearGradient(-size, 0, size, 0,
-                            new int[] { withAlpha((int) band[1], 0), withAlpha((int) band[1], (int) band[2]),
+                            new int[] { withAlpha((int) band[1], 0), withAlpha((int) band[1], (int) (band[2] * glow)),
                                     withAlpha((int) band[1], 0) },
                             new float[] { 0f, 0.5f, 1f }, Shader.TileMode.CLAMP));
                     canvas.drawOval(-size * 0.75f, -62f, size * 0.75f, 62f, paint);
@@ -282,10 +296,12 @@ final class TrackDetails {
                 for (int i = 0; i < 20; i++) {
                     float x = random.nextInt(size);
                     float y = random.nextInt(size);
-                    float r = 7f + random.nextFloat() * 11f;
+                    float baseR = 7f + random.nextFloat() * 11f;
+                    float tw = (float) Math.abs(Math.sin(frame * 0.9 + i * 1.9));
+                    float r = baseR * (0.55f + tw * 0.65f);
                     canvas.save();
                     canvas.translate(x, y);
-                    canvas.rotate(random.nextInt(90));
+                    canvas.rotate(random.nextInt(90) + frame * 4);
                     Path path = new Path();
                     path.moveTo(0, -r);
                     path.lineTo(r * 0.28f, -r * 0.28f);
@@ -296,7 +312,7 @@ final class TrackDetails {
                     path.lineTo(-r, 0);
                     path.lineTo(-r * 0.28f, -r * 0.28f);
                     path.close();
-                    star.setAlpha(150 + random.nextInt(106));
+                    star.setAlpha((int) (110 + tw * 145));
                     canvas.drawPath(path, star);
                     canvas.restore();
                 }
@@ -314,14 +330,15 @@ final class TrackDetails {
                 vein.setStrokeWidth(1.6f);
                 vein.setColor(withAlpha(0xFF5A3418, 170));
                 for (int i = 0; i < 26; i++) {
-                    float x = random.nextInt(size);
-                    float y = random.nextInt(size);
+                    float x = random.nextInt(size) + (float) Math.sin(frame * 0.55 + i) * 16f;
+                    float y = wrap(random.nextInt(size) + frame * 12f, size + 28) - 14f;
                     float w = 13f + random.nextInt(13);
                     float h = w * 0.6f;
                     leaf.setColor(withAlpha(leafColors[random.nextInt(leafColors.length)], 220));
+                    int rot = random.nextInt(360) + frame * 6;
                     canvas.save();
                     canvas.translate(x, y);
-                    canvas.rotate(random.nextInt(360));
+                    canvas.rotate(rot);
                     canvas.drawOval(-w / 2f, -h / 2f, w / 2f, h / 2f, leaf);
                     canvas.drawLine(-w / 2f, 0, w / 2f, 0, vein);
                     canvas.restore();
@@ -332,12 +349,13 @@ final class TrackDetails {
                 int[] colors = { 0xFFFF5A8A, 0xFFFFD43B, 0xFF4DD0E1, 0xFF8A7CFF, 0xFFFF7A45, 0xFF7EE08A };
                 Paint confetti = new Paint(Paint.ANTI_ALIAS_FLAG);
                 for (int i = 0; i < 60; i++) {
-                    float x = random.nextInt(size);
-                    float y = random.nextInt(size);
+                    float x = random.nextInt(size) + (float) Math.sin(frame * 0.7 + i) * 8f;
+                    float y = wrap(random.nextInt(size) + frame * 24f, size + 32) - 16f;
                     confetti.setColor(withAlpha(colors[random.nextInt(colors.length)], 210));
+                    int rot = random.nextInt(360) + frame * 10;
                     canvas.save();
                     canvas.translate(x, y);
-                    canvas.rotate(random.nextInt(360));
+                    canvas.rotate(rot);
                     if (i % 3 == 0) {
                         canvas.drawCircle(0, 0, 4f, confetti);
                     } else {
@@ -351,6 +369,11 @@ final class TrackDetails {
             default:
                 break;
         }
+    }
+
+    private static float wrap(float value, int span) {
+        float result = value % span;
+        return result < 0 ? result + span : result;
     }
 
     private void drawGarland(Canvas canvas) {

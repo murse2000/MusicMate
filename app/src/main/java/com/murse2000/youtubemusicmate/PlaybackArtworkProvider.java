@@ -19,14 +19,19 @@ public final class PlaybackArtworkProvider extends ContentProvider {
     private TrackDetails details;
 
     static Uri uri(Context context, AudioLibrary.Song song) {
-        // 테마/효과를 쿼리에 포함해 차량 화면이 새 아트워크를 다시 불러오게 한다.
+        return uri(context, song, 0);
+    }
+
+    static Uri uri(Context context, AudioLibrary.Song song, int frame) {
+        // 테마/효과/프레임을 쿼리에 포함해 차량 화면이 새 아트워크를 다시 불러오게 한다.
         android.content.SharedPreferences prefs =
                 context.getSharedPreferences("music", Context.MODE_PRIVATE);
         String theme = prefs.getString("aaTheme", "auto");
         String effect = prefs.getString("bgEffect", "none");
         return Uri.parse("content://" + BuildConfig.APPLICATION_ID + ".artwork/" + song.id())
                 .buildUpon().appendQueryParameter("theme", theme == null ? "auto" : theme)
-                .appendQueryParameter("fx", effect == null ? "none" : effect).build();
+                .appendQueryParameter("fx", effect == null ? "none" : effect)
+                .appendQueryParameter("f", String.valueOf(frame)).build();
     }
 
     @Override public boolean onCreate() {
@@ -46,10 +51,15 @@ public final class PlaybackArtworkProvider extends ContentProvider {
         }
         AudioLibrary.Song song = library.find(uri.getLastPathSegment());
         if (song == null) throw new FileNotFoundException();
+        int frame = 0;
+        try {
+            frame = Integer.parseInt(uri.getQueryParameter("f"));
+        } catch (Exception ignored) {
+        }
         long token = Binder.clearCallingIdentity();
         byte[] image;
         try {
-            image = details.squareArtwork(song);
+            image = details.squareArtwork(song, uri.getQueryParameter("theme"), uri.getQueryParameter("fx"), frame);
         } finally {
             Binder.restoreCallingIdentity(token);
         }
