@@ -19,6 +19,7 @@ import androidx.media3.session.CommandButton;
 import androidx.media3.session.DefaultMediaNotificationProvider;
 import androidx.media3.session.LibraryResult;
 import androidx.media3.session.MediaLibraryService;
+import androidx.media3.session.MediaConstants;
 import androidx.media3.session.MediaSession;
 import androidx.media3.session.SessionCommand;
 import androidx.media3.session.SessionError;
@@ -86,12 +87,23 @@ public final class PlaybackService extends MediaLibraryService {
             .setDisplayName("차에서 담은 곡에 추가").setSessionCommand(ADD_TO_CAR_PLAYLIST)
             .setSlots(CommandButton.SLOT_OVERFLOW).build();
 
+    private static final CommandButton SAVED_TO_CAR_BUTTON = new CommandButton.Builder(CommandButton.ICON_BOOKMARK_FILLED)
+            .setDisplayName("차에서 담은 곡에 저장됨").setSessionCommand(ADD_TO_CAR_PLAYLIST)
+            .setSlots(CommandButton.SLOT_OVERFLOW).build();
+    private static final SessionCommand SHUFFLE = new SessionCommand("musicmate.shuffle", Bundle.EMPTY);
+    private static final SessionCommand REPEAT = new SessionCommand("musicmate.repeat", Bundle.EMPTY);
+
+    private static CommandButton modeButton(int icon, String label, SessionCommand command) {
+        return new CommandButton.Builder(icon).setDisplayName(label).setSessionCommand(command)
+                .setSlots(CommandButton.SLOT_OVERFLOW).build();
+    }
+
     private AudioLibrary library;
     private CarSearch search;
     private MediaLibrarySession session;
     private ExoPlayer player;
     private SharedPreferences lastPlayback;
-    private List<CommandButton> favoriteButtons = Collections.emptyList();
+    private List<CommandButton> playbackButtons = Collections.emptyList();
     private String lastCountedId = "";
     private Set<String> browsedGroups = Collections.emptySet();
     private final Runnable libraryListener = this::libraryChanged;
@@ -118,8 +130,11 @@ public final class PlaybackService extends MediaLibraryService {
                 if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_IS_PLAYING_CHANGED,
                         Player.EVENT_POSITION_DISCONTINUITY)) rememberPosition();
                 if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) {
-                    updateFavoriteButton();
                     recordCurrentPlay();
+                }
+                if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_REPEAT_MODE_CHANGED,
+                        Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)) {
+                    updatePlaybackButtons();
                 }
                 if (events.containsAny(Player.EVENT_VOLUME_CHANGED, Player.EVENT_REPEAT_MODE_CHANGED,
                         Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)) {
@@ -192,7 +207,7 @@ public final class PlaybackService extends MediaLibraryService {
         session.notifyChildrenChanged(COLLECTION, lists.size(), null);
         for (AudioLibrary.Playlist list : lists) session.notifyChildrenChanged(LIST_PREFIX + list.id(), list.tracks().size(), null);
         updateBrowseGroups();
-        updateFavoriteButton();
+        updatePlaybackButtons();
     }
 
     // 배경 테마/효과가 바뀌면 차량 화면의 목록과 재생 중인 곡 아트워크를 갱신한다.
@@ -210,16 +225,21 @@ public final class PlaybackService extends MediaLibraryService {
             session.notifyChildrenChanged(LIST_PREFIX + list.id(), list.tracks().size(), null);
         }
         updateBrowseGroups();
-        MediaItem current = player.getCurrentMediaItem();
-        if (current == null) return;
-        String songId = current.mediaId.contains("/") ? trackId(current.mediaId) : current.mediaId;
-        AudioLibrary.Song song = library.find(songId);
-        if (song == null) return;
-        int index = player.getCurrentMediaItemIndex();
-        long position = player.getCurrentPosition();
-        boolean hasUri = current.localConfiguration != null && current.localConfiguration.uri != null;
-        player.replaceMediaItem(index, item(song, hasUri, current.mediaId));
-        if (position > 0) player.seekTo(index, position);
+        // Refresh artwork across the queue without seeking or replacing the audio sources.
+        int count = player.getMediaItemCount();
+        if (count == 0) return;
+        List<MediaItem> refreshed = new ArrayList<>(count);
+        for (int index = 0; index < count; index++) {
+            MediaItem original = player.getMediaItemAt(index);
+            AudioLibrary.Song song = library.find(trackId(original.mediaId));
+            if (song != null) {
+                MediaMetadata metadata = original.mediaMetadata.buildUpon()
+                        .setArtworkUri(PlaybackArtworkProvider.uri(this, song)).build();
+                original = original.buildUpon().setMediaMetadata(metadata).build();
+            }
+            refreshed.add(original);
+        }
+        player.replaceMediaItems(0, count, refreshed);
     }
 
     private void updateBrowseGroups() {
@@ -239,19 +259,29 @@ public final class PlaybackService extends MediaLibraryService {
         browsedGroups = visibleGroups;
     }
 
-    private void updateFavoriteButton() {
+    private void updatePlaybackButtons() {
         MediaItem current = player.getCurrentMediaItem();
         List<CommandButton> buttons = Collections.emptyList();
         if (current != null && library.find(current.mediaId) != null) {
+            boolean saved = library.playlists().stream().anyMatch(list ->
+                    CAR_PLAYLIST.equals(list.name()) && list.tracks().contains(current.mediaId));
+            CommandButton shuffle = player.getShuffleModeEnabled()
+                    ? modeButton(CommandButton.ICON_SHUFFLE_ON, "셔플 끄기", SHUFFLE)
+                    : modeButton(CommandButton.ICON_SHUFFLE_OFF, "셔플 켜기", SHUFFLE);
+            CommandButton repeat = switch (player.getRepeatMode()) {
+                case Player.REPEAT_MODE_ALL -> modeButton(CommandButton.ICON_REPEAT_ALL, "한 곡 반복으로 변경", REPEAT);
+                case Player.REPEAT_MODE_ONE -> modeButton(CommandButton.ICON_REPEAT_ONE, "반복 끄기", REPEAT);
+                default -> modeButton(CommandButton.ICON_REPEAT_OFF, "전체 반복 켜기", REPEAT);
+            };
             buttons = Arrays.asList(library.isFavorite(current.mediaId) ? REMOVE_FAVORITE_BUTTON : ADD_FAVORITE_BUTTON,
-                    ADD_TO_CAR_BUTTON);
+                    shuffle, repeat, saved ? SAVED_TO_CAR_BUTTON : ADD_TO_CAR_BUTTON);
         }
-        if (session == null || buttons.equals(favoriteButtons)) return;
-        favoriteButtons = buttons;
+        if (session == null || buttons.equals(playbackButtons)) return;
+        playbackButtons = buttons;
         session.setMediaButtonPreferences(buttons);
     }
 
-    private static boolean canEditFavorites(MediaSession.ControllerInfo controller) {
+    private static boolean canControlLibrary(MediaSession.ControllerInfo controller) {
         return controller.getUid() == Process.myUid()
                 || ("com.google.android.projection.gearhead".equals(controller.getPackageName())
                 && controller.isPackageNameVerified());
@@ -260,10 +290,11 @@ public final class PlaybackService extends MediaLibraryService {
     private final class BrowserCallback implements MediaLibrarySession.Callback {
         @Override
         public MediaSession.ConnectionResult onConnect(MediaSession mediaSession, MediaSession.ControllerInfo controller) {
-            if (canEditFavorites(controller)) {
+            if (canControlLibrary(controller)) {
                 return new MediaSession.ConnectionResult.AcceptedResultBuilder(mediaSession)
                         .setAvailableSessionCommands(MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
-                                .buildUpon().add(ADD_FAVORITE).add(REMOVE_FAVORITE).add(ADD_TO_CAR_PLAYLIST).build())
+                                .buildUpon().add(ADD_FAVORITE).add(REMOVE_FAVORITE).add(ADD_TO_CAR_PLAYLIST)
+                                .add(SHUFFLE).add(REPEAT).build())
                         .build();
             }
             if (controller.isTrusted()
@@ -277,20 +308,30 @@ public final class PlaybackService extends MediaLibraryService {
         public ListenableFuture<SessionResult> onCustomCommand(MediaSession session, MediaSession.ControllerInfo controller,
                 SessionCommand command, Bundle args) {
             if (!ADD_FAVORITE.equals(command) && !REMOVE_FAVORITE.equals(command)
-                    && !ADD_TO_CAR_PLAYLIST.equals(command)) {
+                    && !ADD_TO_CAR_PLAYLIST.equals(command) && !SHUFFLE.equals(command) && !REPEAT.equals(command)) {
                 return MediaLibrarySession.Callback.super.onCustomCommand(session, controller, command, args);
             }
-            if (!canEditFavorites(controller)) {
+            if (!canControlLibrary(controller)) {
                 return Futures.immediateFuture(new SessionResult(SessionError.ERROR_PERMISSION_DENIED));
             }
             MediaItem current = player.getCurrentMediaItem();
             if (current == null || library.find(current.mediaId) == null) {
                 return Futures.immediateFuture(new SessionResult(SessionError.ERROR_BAD_VALUE));
             }
+            if (SHUFFLE.equals(command) || REPEAT.equals(command)) {
+                if (SHUFFLE.equals(command)) player.setShuffleModeEnabled(!player.getShuffleModeEnabled());
+                else player.setRepeatMode(PlaybackUi.nextRepeatMode(player.getRepeatMode()));
+                return Futures.immediateFuture(new SessionResult(SessionResult.RESULT_SUCCESS));
+            }
             if (ADD_TO_CAR_PLAYLIST.equals(command)) {
                 String playlistId = null;
                 for (AudioLibrary.Playlist playlist : library.playlists()) {
-                    if (CAR_PLAYLIST.equals(playlist.name())) playlistId = playlist.id();
+                    if (CAR_PLAYLIST.equals(playlist.name())) {
+                        if (playlist.tracks().contains(current.mediaId)) {
+                            return Futures.immediateFuture(new SessionResult(SessionResult.RESULT_SUCCESS));
+                        }
+                        playlistId = playlist.id();
+                    }
                 }
                 if (playlistId == null) {
                     playlistId = library.savePlaylist("", CAR_PLAYLIST, new JSONArray());
@@ -304,7 +345,7 @@ public final class PlaybackService extends MediaLibraryService {
             if (!library.setFavorite(current.mediaId, ADD_FAVORITE.equals(command))) {
                 return Futures.immediateFuture(new SessionResult(SessionError.ERROR_BAD_VALUE));
             }
-            updateFavoriteButton();
+            updatePlaybackButtons();
             return Futures.immediateFuture(new SessionResult(SessionResult.RESULT_SUCCESS));
         }
 
@@ -498,13 +539,13 @@ public final class PlaybackService extends MediaLibraryService {
         if (name.isEmpty()) name = artist ? "가수 미상" : "앨범 미상";
         List<AudioLibrary.Song> songs = browseQueue(id);
         Uri artwork = songs.isEmpty() ? null : PlaybackArtworkProvider.uri(this, songs.get(0));
-        return folder(id, name, artist ? MediaMetadata.MEDIA_TYPE_ARTIST : MediaMetadata.MEDIA_TYPE_ALBUM, artwork);
+        return folder(id, name, artist ? MediaMetadata.MEDIA_TYPE_ARTIST : MediaMetadata.MEDIA_TYPE_ALBUM, artwork, songs.size());
     }
 
     private MediaItem playlistFolder(AudioLibrary.Playlist list) {
         List<AudioLibrary.Song> songs = library.playlistSongs(list.id());
         Uri artwork = songs.isEmpty() ? null : PlaybackArtworkProvider.uri(this, songs.get(0));
-        return folder(LIST_PREFIX + list.id(), list.name(), MediaMetadata.MEDIA_TYPE_PLAYLIST, artwork);
+        return folder(LIST_PREFIX + list.id(), list.name(), MediaMetadata.MEDIA_TYPE_PLAYLIST, artwork, songs.size());
     }
 
     private List<MediaItem> searchResults(String query) {
@@ -520,18 +561,38 @@ public final class PlaybackService extends MediaLibraryService {
     }
 
     private static MediaItem folder(String id, String title, int type) {
-        return folder(id, title, type, null);
+        int icon = switch (id) {
+            case RECENT -> R.drawable.car_new;
+            case RECENT_PLAYED -> R.drawable.car_history;
+            case TOP_PLAYED -> R.drawable.car_chart;
+            case ARTISTS -> R.drawable.car_artist;
+            case ALBUMS -> R.drawable.car_album;
+            default -> 0;
+        };
+        Uri art = icon == 0 ? null : Uri.parse("android.resource://" + BuildConfig.APPLICATION_ID + "/" + icon);
+        return folder(id, title, type, art, -1);
     }
 
-    private static MediaItem folder(String id, String title, int type, Uri artwork) {
+    private static MediaItem folder(String id, String title, int type, Uri artwork, int count) {
         MediaMetadata.Builder metadata = new MediaMetadata.Builder()
                 .setTitle(title).setIsBrowsable(true).setIsPlayable(false).setMediaType(type);
         if (artwork != null) metadata.setArtworkUri(artwork);
+        if (count >= 0) metadata.setSubtitle(count + "곡");
+        Bundle styles = new Bundle();
+        if (count >= 0 || artwork != null) {
+            styles.putInt(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_SINGLE_ITEM, count >= 0
+                    ? MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_GRID_ITEM
+                    : MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_CATEGORY_GRID_ITEM);
+        }
+        styles.putInt(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_PLAYABLE, MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM);
+        metadata.setExtras(styles);
         return new MediaItem.Builder().setMediaId(id).setMediaMetadata(metadata.build()).build();
     }
 
     private MediaItem item(AudioLibrary.Song song, boolean playableUri, String mediaId) {
-        MediaMetadata.Builder metadata = new MediaMetadata.Builder().setTitle(song.title()).setArtist(song.artist())
+        String artist = song.artist().trim().isEmpty() ? song.album() : song.artist();
+        MediaMetadata.Builder metadata = new MediaMetadata.Builder().setTitle(song.title())
+                .setArtist(artist.trim().isEmpty() ? "가수 미상" : artist)
                 .setAlbumTitle(song.album()).setIsBrowsable(false).setIsPlayable(true).setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
                 .setArtworkUri(PlaybackArtworkProvider.uri(this, song));
         if (song.duration() > 0) metadata.setDurationMs(song.duration());

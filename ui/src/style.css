@@ -179,9 +179,28 @@ footer { display: flex; align-items: center; justify-content: center; gap: 7px; 
 .version-label { color: var(--muted); }
 .theme-panel h2 { margin-bottom: 5px; }
 .theme-hint { color: var(--muted); font-size: 12px; }
-.theme-swatches { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 13px; }
+.car-preview {
+  position: relative; isolation: isolate; overflow: hidden; margin: 12px 0; padding: 16px;
+  display: grid; grid-template-columns: minmax(0, 1fr) 34%; align-items: center; gap: 16px;
+  border-radius: 18px; color: white; box-shadow: inset 0 0 0 1px #ffffff18;
+}
+.car-ambient { position: absolute; inset: -25%; width: 150%; height: 150%; max-width: none; filter: blur(28px) saturate(1.55); z-index: -2; }
+.car-preview::before { content: ''; position: absolute; inset: 0; background: linear-gradient(115deg, #080a18aa, #0808192e); z-index: -1; }
+.car-meta { display: grid; grid-template-columns: minmax(0, 1fr); }
+.car-meta small { font-weight: 600; font-size: 11px; color: #ffffffcd; margin-bottom: 12px; }
+.car-meta strong, .car-meta span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.car-meta strong { font-size: 16px; }
+.car-meta span { font-size: 12px; color: #ffffffdb; }
+.car-progress { margin: 11px 0; height: 3px; border-radius: 5px; background: linear-gradient(to right, white 34%, #ffffff44 34%); }
+.car-controls { display: flex; align-items: center; gap: clamp(6px, 3vw, 18px); }
+.car-controls svg { width: 15px; height: 15px; }
+.car-controls svg:first-child { background: #fffffff0; padding: 5px 12px; border-radius: 18px; width: 38px; height: 24px; color: #141220; }
+.car-controls svg:last-child { margin-left: auto; }
+.car-cover, .car-disc { border-radius: 10%; width: 100%; aspect-ratio: 1; box-shadow: 0 6px 15px #0003; }
+.car-disc { border-radius: 50%; background: radial-gradient(circle, #16141c 4%, #ffc184 5% 23%, transparent 24%), repeating-conic-gradient(#101018, #494252, #101018 50%); }
+.theme-swatches { display: grid; grid-template-columns: repeat(auto-fit, minmax(55px, 1fr)); gap: 12px 4px; margin-top: 16px; }
 .swatch { display: grid; justify-items: center; gap: 6px; min-width: 56px; background: none; border: 0; color: var(--muted); font-size: 11px; padding: 2px; }
-.swatch-dot { width: 40px; height: 40px; border-radius: 50%; border: 2px solid #ffffff2e; display: block; }
+.swatch-dot { width: 40px; height: 40px; border-radius: 50%; border: 2px solid #ffffff2e; display: grid; place-items: center; }
 .swatch.selected { color: #fff; }
 .swatch.selected .swatch-dot { border-color: #fff; box-shadow: 0 0 0 2px #120e18, 0 0 0 4px #ff9cba; }
 .fx-layer { position: fixed; inset: 0; overflow: hidden; pointer-events: none; z-index: 60; }

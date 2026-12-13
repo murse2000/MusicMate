@@ -10,15 +10,13 @@ import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
-import android.graphics.Rect;
+import android.graphics.RadialGradient;
+import android.graphics.RectF;
+import android.graphics.SweepGradient;
+import androidx.core.graphics.ColorUtils;
 import android.graphics.Shader;
-import android.graphics.Typeface;
 import android.media.MediaMetadataRetriever;
 import android.net.Uri;
-import android.text.Layout;
-import android.text.StaticLayout;
-import android.text.TextPaint;
-import android.text.TextUtils;
 import android.util.LruCache;
 
 import java.io.ByteArrayOutputStream;
@@ -51,15 +49,15 @@ final class TrackDetails {
 
     private static java.util.Map<String, int[]> themePalette() {
         java.util.Map<String, int[]> map = new java.util.HashMap<>();
-        map.put("auto", new int[] { 0xFF56646E, 0xFF23282C, 0xFFFFB84D });
-        map.put("black", new int[] { 0xFF33333A, 0xFF101013, 0xFFEDEDF2 });
-        map.put("warm", new int[] { 0xFF8A6F52, 0xFF2E2119, 0xFFFFC98A });
-        map.put("green", new int[] { 0xFF4A6D61, 0xFF1D2F28, 0xFFA8E6C5 });
-        map.put("blue", new int[] { 0xFF3560A8, 0xFF14263F, 0xFF9CC4FF });
-        map.put("red", new int[] { 0xFFA83A44, 0xFF38131A, 0xFFFFB3AB });
-        map.put("lavender", new int[] { 0xFF7D68B8, 0xFF2C2347, 0xFFD6C9FF });
-        map.put("mustard", new int[] { 0xFFB28C28, 0xFF45360E, 0xFFFFE08A });
-        map.put("christmas", new int[] { 0xFF1D4A38, 0xFF0C241B, 0xFFFFD43B });
+        map.put("auto", new int[] { 0xFFCC447E, 0xFF451A67, 0xFFFFB994 });
+        map.put("black", new int[] { 0xFF323344, 0xFF07080D, 0xFFBEC1D3 });
+        map.put("warm", new int[] { 0xFFCB743E, 0xFF582930, 0xFFFFCC82 });
+        map.put("green", new int[] { 0xFF139F83, 0xFF053D44, 0xFF91F3BC });
+        map.put("blue", new int[] { 0xFF2378EF, 0xFF10267F, 0xFF72DFFF });
+        map.put("red", new int[] { 0xFFEF394F, 0xFF7E0A36, 0xFFFF9C73 });
+        map.put("lavender", new int[] { 0xFF9772ED, 0xFF512893, 0xFFFFB1F1 });
+        map.put("mustard", new int[] { 0xFFE9A618, 0xFF874311, 0xFFFFEB81 });
+        map.put("christmas", new int[] { 0xFF148454, 0xFF063829, 0xFFFFD43B });
         return map;
     }
 
@@ -94,48 +92,56 @@ final class TrackDetails {
         return result;
     }
 
+    // Favor a recurring, chromatic hue over white bars, black margins and isolated bright pixels.
+    private static int[] coverPalette(Bitmap source) {
+        int[] fallback = THEMES.get("auto");
+        if (source == null) return fallback;
+        float[] votes = new float[24];
+        float[] hsv = new float[3];
+        int best = 0;
+        for (int row = 0; row < 24; row++) {
+            for (int col = 0; col < 24; col++) {
+                Color.colorToHSV(source.getPixel((2 * col + 1) * source.getWidth() / 48,
+                        (2 * row + 1) * source.getHeight() / 48), hsv);
+                if (hsv[1] < .15f || hsv[2] < .18f) continue;
+                int bucket = Math.round(hsv[0] / 15) % votes.length;
+                votes[bucket] += hsv[1] * hsv[2];
+                if (votes[bucket] > votes[best]) best = bucket;
+            }
+        }
+        if (votes[best] < 4) return fallback;
+        float hue = best * 15f;
+        return new int[] { Color.HSVToColor(new float[]{hue, .74f, .91f}),
+                Color.HSVToColor(new float[]{(hue + 24) % 360, .88f, .43f}),
+                Color.HSVToColor(new float[]{(hue + 334) % 360, .45f, 1f}) };
+    }
+
     private byte[] brandedArtwork(AudioLibrary.Song song, String theme, String effect, int frame) {
-        int[] palette = THEMES.get(theme);
-        int size = 640;
-        Bitmap out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
-        Canvas canvas = new Canvas(out);
         byte[] original = artwork(song);
         Bitmap source = original.length == 0 ? null : BitmapFactory.decodeByteArray(original, 0, original.length);
-        try {
-            if (source != null) {
-                int crop = Math.min(source.getWidth(), source.getHeight());
-                int left = (source.getWidth() - crop) / 2;
-                int top = (source.getHeight() - crop) / 2;
-                canvas.drawBitmap(source, new Rect(left, top, left + crop, top + crop),
-                        new Rect(0, 0, size, size), new Paint(Paint.FILTER_BITMAP_FLAG));
-                if (!theme.equals("auto")) {
-                    // 차량 화면 배경은 아트워크의 평균 색상으로 만들어지므로 테마색 비중을 높게 덮는다.
-                    Paint wash = new Paint();
-                    wash.setShader(new LinearGradient(0, 0, 0, size,
-                            withAlpha(palette[0], 205), withAlpha(palette[1], 195), Shader.TileMode.CLAMP));
-                    canvas.drawRect(0, 0, size, size, wash);
-                }
-            } else {
-                drawPosterBackground(canvas, palette, theme);
-            }
-            if (theme.equals("christmas")) drawGarland(canvas);
+        int[] palette = "auto".equals(theme) ? coverPalette(source) : THEMES.get(theme);
+        Bitmap out = Bitmap.createBitmap(640, 640, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(out);
+        try (ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            // Android Auto owns the full playback surface. Supply a strong perimeter for hosts
+            // that blur the artwork, while keeping the photograph and its typography intact.
+            Paint field = new Paint(Paint.DITHER_FLAG);
+            field.setShader(new LinearGradient(80, 0, 525, 640, palette[0], palette[1], Shader.TileMode.CLAMP));
+            canvas.drawPaint(field);
+            field.setShader(new RadialGradient(65, 65, 490, withAlpha(palette[2], 153),
+                    withAlpha(palette[0], 0), Shader.TileMode.CLAMP));
+            canvas.drawPaint(field);
+            field.setShader(new RadialGradient(610, 560, 430, withAlpha(palette[0], 173),
+                    withAlpha(palette[0], 0), Shader.TileMode.CLAMP));
+            canvas.drawPaint(field);
             drawEffect(canvas, song, effect, frame);
-            drawBottomGradient(canvas, size);
-            if (!theme.equals("christmas")) {
-                TextPaint brand = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-                brand.setColor(withAlpha(Color.WHITE, 215));
-                brand.setTextSize(20f);
-                brand.setLetterSpacing(0.3f);
-                brand.setTypeface(Typeface.DEFAULT_BOLD);
-                canvas.drawText("YOUTUBEMUSICMATE", 36, 58, brand);
-            }
-            drawTrackText(canvas, song, palette[2], size);
-            try (ByteArrayOutputStream output = new ByteArrayOutputStream()) {
-                out.compress(Bitmap.CompressFormat.JPEG, 88, output);
-                return output.toByteArray();
-            } catch (IOException e) {
-                return original;
-            }
+            if (source == null) drawRecord(canvas, palette);
+            else drawSleeve(canvas, source);
+            if ("christmas".equals(theme)) drawGarland(canvas);
+            out.compress(Bitmap.CompressFormat.JPEG, 93, output);
+            return output.toByteArray();
+        } catch (IOException e) {
+            return original;
         } finally {
             out.recycle();
             if (source != null) source.recycle();
@@ -143,29 +149,55 @@ final class TrackDetails {
     }
 
     private static int withAlpha(int color, int alpha) {
-        return Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color));
+        return ColorUtils.setAlphaComponent(color, alpha);
     }
 
-    private void drawPosterBackground(Canvas canvas, int[] palette, String theme) {
-        int size = canvas.getWidth();
-        Paint background = new Paint();
-        background.setShader(new LinearGradient(0, 0, 0, size, palette[0], palette[1], Shader.TileMode.CLAMP));
-        canvas.drawRect(0, 0, size, size, background);
-        Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
-        ring.setStyle(Paint.Style.STROKE);
-        ring.setStrokeWidth(5f);
-        ring.setColor(withAlpha(Color.WHITE, 36));
-        float centerX = size / 2f;
-        float centerY = size * 0.42f;
-        for (float radius : new float[] { 255f, 205f, 155f, 108f }) {
-            canvas.drawCircle(centerX, centerY, radius, ring);
-        }
-        Paint label = new Paint(Paint.ANTI_ALIAS_FLAG);
-        label.setColor(palette[2]);
-        canvas.drawCircle(centerX, centerY, 84f, label);
-        Paint hole = new Paint(Paint.ANTI_ALIAS_FLAG);
-        hole.setColor(0xFF171310);
-        canvas.drawCircle(centerX, centerY, 11f, hole);
+    private static void drawSleeve(Canvas canvas, Bitmap cover) {
+        float ratio = (float) cover.getWidth() / cover.getHeight();
+        float extent = Math.max(ratio, 1 / ratio) > 1.25f ? 288 : 250;
+        float x = extent * Math.min(1, ratio);
+        float y = extent * Math.min(1, 1 / ratio);
+        RectF bounds = new RectF(320 - x, 320 - y, 320 + x, 320 + y);
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        paint.setColor(0x44000000);
+        paint.setShadowLayer(32, 0, 15, 0x99000000);
+        canvas.drawRoundRect(bounds, 27, 27, paint);
+        paint.clearShadowLayer();
+        paint.setColor(Color.WHITE);
+        Path clip = new Path();
+        clip.addRoundRect(bounds, 27, 27, Path.Direction.CW);
+        canvas.save();
+        canvas.clipPath(clip);
+        canvas.drawBitmap(cover, null, bounds, paint);
+        canvas.restore();
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setColor(0x51FFFFFF);
+        paint.setStrokeWidth(2);
+        canvas.drawPath(clip, paint);
+    }
+
+    private static void drawRecord(Canvas canvas, int[] palette) {
+        Paint disc = new Paint(Paint.ANTI_ALIAS_FLAG);
+        disc.setShadowLayer(30, 0, 13, 0x99000000);
+        canvas.drawCircle(320, 320, 235, disc);
+        disc.clearShadowLayer();
+        int shine = ColorUtils.blendARGB(0xFF191722, palette[2], .31f);
+        int dark = 0xFF12111B;
+        disc.setShader(new SweepGradient(320, 320,
+                new int[] {dark, shine, dark, dark, shine, dark, dark}, null));
+        canvas.drawCircle(320, 320, 235, disc);
+        disc.setShader(null);
+        disc.setStyle(Paint.Style.STROKE);
+        disc.setStrokeWidth(2);
+        disc.setColor(0x20FFFFFF);
+        for (int r = 96; r < 233; r += 7) canvas.drawCircle(320, 320, r, disc);
+        disc.setStyle(Paint.Style.FILL);
+        disc.setColor(palette[2]);
+        canvas.drawCircle(320, 320, 83, disc);
+        disc.setColor(palette[0]);
+        canvas.drawCircle(320, 320, 32, disc);
+        disc.setColor(dark);
+        canvas.drawCircle(320, 320, 12, disc);
     }
 
     private void drawEffect(Canvas canvas, AudioLibrary.Song song, String effect, int frame) {
@@ -390,37 +422,6 @@ final class TrackDetails {
             }
         }
         bulb.setShadowLayer(0, 0, 0, 0);
-    }
-
-    private void drawBottomGradient(Canvas canvas, int size) {
-        Paint gradient = new Paint();
-        gradient.setShader(new LinearGradient(0, size * 0.55f, 0, size,
-                withAlpha(Color.BLACK, 0), withAlpha(Color.BLACK, 205), Shader.TileMode.CLAMP));
-        canvas.drawRect(0, size * 0.55f, size, size, gradient);
-    }
-
-    private void drawTrackText(Canvas canvas, AudioLibrary.Song song, int accent, int size) {
-        TextPaint titlePaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-        titlePaint.setColor(Color.WHITE);
-        titlePaint.setTextSize(46f);
-        titlePaint.setTypeface(Typeface.DEFAULT_BOLD);
-        StaticLayout titleLayout = StaticLayout.Builder.obtain(song.title(), 0, song.title().length(),
-                titlePaint, size - 72)
-                .setMaxLines(2)
-                .setEllipsize(TextUtils.TruncateAt.END)
-                .build();
-        TextPaint artistPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-        artistPaint.setColor(accent);
-        artistPaint.setTextSize(31f);
-        int artistBottom = size - 34;
-        float titleBottom = artistBottom - artistPaint.getFontMetrics().bottom - 10;
-        canvas.save();
-        canvas.translate(36, titleBottom - titleLayout.getHeight());
-        titleLayout.draw(canvas);
-        canvas.restore();
-        if (!song.artist().isEmpty()) {
-            canvas.drawText(song.artist(), 36, artistBottom, artistPaint);
-        }
     }
 
     private byte[] loadArtwork(Uri uri) {

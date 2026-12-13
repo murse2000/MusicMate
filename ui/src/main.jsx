@@ -159,7 +159,8 @@ function App() {
           lyricsCandidates={download.state.lyricsCandidates} lyricsSearching={download.state.lyricsSearching}
           bulkLyrics={download.state.bulkLyrics} /></div>
         <DownloadScreen download={download} active={tab === 'download'} />
-        {tab === 'settings' && <SettingsScreen state={download.state} />}
+        {tab === 'settings' && <SettingsScreen state={download.state}
+          song={library.songs.find(song => song.id === (playback.id || playback.lastId)) || library.songs[0]} />}
       </main>
       {exitShow && (
         <div className="exit-overlay" role="alertdialog" aria-modal="true" aria-label="앱 종료 확인">

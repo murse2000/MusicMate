@@ -157,12 +157,15 @@ final class PlaybackUi {
 
     void repeat() {
         if (player == null) return;
-        int next = switch (player.getRepeatMode()) {
+        player.setRepeatMode(nextRepeatMode(player.getRepeatMode()));
+    }
+
+    static int nextRepeatMode(int mode) {
+        return switch (mode) {
             case Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL;
             case Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE;
             default -> Player.REPEAT_MODE_OFF;
         };
-        player.setRepeatMode(next);
     }
 
     void seek(long position) {

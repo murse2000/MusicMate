@@ -69,11 +69,6 @@ public final class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        if (android.os.Build.VERSION.SDK_INT >= 33
-                && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
-                        != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[] { android.Manifest.permission.POST_NOTIFICATIONS }, 7);
-        }
         session = MusicSession.get(getApplicationContext());
         library = AudioLibrary.get(getApplicationContext());
         details = new TrackDetails(getApplicationContext());
@@ -514,6 +509,14 @@ public final class MainActivity extends Activity {
                 if (path.equals("/cover.jpg")) {
                     byte[] cover = session.cover();
                     if (cover != null) return new WebResourceResponse("image/jpeg", null, new ByteArrayInputStream(cover));
+                }
+                if (path.startsWith("/car-art/") && path.endsWith(".jpg")) {
+                    String id = path.substring("/car-art/".length(), path.length() - 4);
+                    AudioLibrary.Song song = library.find(id);
+                    if (song != null) {
+                        byte[] cover = details.squareArtwork(song, uri.getQueryParameter("theme"), uri.getQueryParameter("fx"), 0);
+                        return new WebResourceResponse("image/jpeg", null, new ByteArrayInputStream(cover));
+                    }
                 }
                 if (path.startsWith("/song-art/") && path.endsWith(".jpg")) {
                     String id = path.substring("/song-art/".length(), path.length() - 4);

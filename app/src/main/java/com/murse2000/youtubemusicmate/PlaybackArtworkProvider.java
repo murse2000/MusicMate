@@ -29,7 +29,7 @@ public final class PlaybackArtworkProvider extends ContentProvider {
         String theme = prefs.getString("aaTheme", "auto");
         String effect = prefs.getString("bgEffect", "none");
         return Uri.parse("content://" + BuildConfig.APPLICATION_ID + ".artwork/" + song.id())
-                .buildUpon().appendQueryParameter("theme", theme == null ? "auto" : theme)
+                .buildUpon().appendQueryParameter("design", "2").appendQueryParameter("theme", theme == null ? "auto" : theme)
                 .appendQueryParameter("fx", effect == null ? "none" : effect)
                 .appendQueryParameter("f", String.valueOf(frame)).build();
     }

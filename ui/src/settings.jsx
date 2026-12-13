@@ -1,16 +1,16 @@
-import { Ban, Bug, CircleDashed, CloudRain, Flower2, Leaf, Orbit, PartyPopper, RefreshCw, Snowflake, Sparkles, Waves } from 'lucide-react';
+import { Check, Heart, Pause, SkipBack, SkipForward, Ban, Bug, CircleDashed, CloudRain, Flower2, Leaf, Orbit, PartyPopper, RefreshCw, Snowflake, Sparkles, Waves } from 'lucide-react';
 import { send } from './music-ui';
 
 const AA_THEMES = [
-  { key: 'auto', label: '자동', c1: '#7d8b93', c2: '#39434c' },
-  { key: 'black', label: '딥 블랙', c1: '#3d3d44', c2: '#101013' },
-  { key: 'warm', label: '웜 브라운', c1: '#9c8065', c2: '#382a20' },
-  { key: 'green', label: '딥 그린', c1: '#719a8d', c2: '#24372f' },
-  { key: 'blue', label: '딥 블루', c1: '#3a6bc0', c2: '#0f203f' },
-  { key: 'red', label: '딥 레드', c1: '#b8404a', c2: '#331016' },
-  { key: 'lavender', label: '라벤더', c1: '#8d7fc0', c2: '#2d2547' },
-  { key: 'mustard', label: '머스타드', c1: '#cfa83a', c2: '#3f300b' },
-  { key: 'christmas', label: '크리스마스', c1: '#2e6b4f', c2: '#0e2920' },
+  { key: 'auto', label: '자동', c1: '#CC447E', c2: '#451A67' },
+  { key: 'black', label: '딥 블랙', c1: '#323344', c2: '#07080D' },
+  { key: 'warm', label: '웜 브라운', c1: '#CB743E', c2: '#582930' },
+  { key: 'green', label: '딥 그린', c1: '#139F83', c2: '#053D44' },
+  { key: 'blue', label: '딥 블루', c1: '#2378EF', c2: '#10267F' },
+  { key: 'red', label: '딥 레드', c1: '#EF394F', c2: '#7E0A36' },
+  { key: 'lavender', label: '라벤더', c1: '#9772ED', c2: '#512893' },
+  { key: 'mustard', label: '머스타드', c1: '#E9A618', c2: '#874311' },
+  { key: 'christmas', label: '크리스마스', c1: '#148454', c2: '#063829' },
 ];
 const BG_EFFECTS = [
   { key: 'none', label: '없음', icon: Ban },
@@ -26,19 +26,43 @@ const BG_EFFECTS = [
   { key: 'confetti', label: '컨페티', icon: PartyPopper },
 ];
 
-export function SettingsScreen({ state }) {
+function CarPreview({ state, theme, song }) {
+  const art = song && `/car-art/${song.id}.jpg?theme=${theme.key}&fx=${state.bgEffect || 'none'}`;
+  return (
+    <div className="car-preview" aria-label="Android Auto 테마 미리보기"
+      style={{ background: `linear-gradient(135deg, ${theme.c1}, ${theme.c2})` }}>
+      {art && theme.key === 'auto' && <img className="car-ambient" src={art} alt="" />}
+      <div className="car-meta">
+        <small>Android Auto · 미리보기</small>
+        <strong>{song?.title || 'MusicMate'}</strong>
+        <span>{song?.artist || song?.album || theme.label}</span>
+        <div className="car-progress" aria-hidden="true" />
+        <div className="car-controls" aria-hidden="true">
+          <Pause fill="currentColor" /><SkipBack fill="currentColor" /><SkipForward fill="currentColor" /><Heart />
+        </div>
+      </div>
+      {art ? <img className="car-cover" src={art} alt="" /> : <div className="car-disc" />}
+    </div>
+  );
+}
+
+export function SettingsScreen({ state, song }) {
+  const selected = AA_THEMES.find(theme => theme.key === state.aaTheme) || AA_THEMES[0];
   return (
     <section aria-label="설정">
       <section className="panel theme-panel" aria-labelledby="theme-heading">
         <h2 id="theme-heading" className="section-label">차량 화면 배경색</h2>
-        <p className="theme-hint">Android Auto 재생 화면의 아트워크 배경에 적용됩니다. 크리스마스 테마는 전구 장식이 함께 표시됩니다.</p>
+        <CarPreview state={state} theme={selected} song={song} />
+        <p className="theme-hint">자동은 앨범 커버에서 색을 고릅니다. 테마는 차량용 커버에 적용되며 전체 배경색과 밝기는 Android Auto 버전에 따라 달라집니다.</p>
         <div className="theme-swatches">
           {AA_THEMES.map((theme) => (
             <button key={theme.key} type="button"
-              className={`swatch ${state.aaTheme === theme.key ? 'selected' : ''}`}
-              aria-label={theme.label} aria-pressed={state.aaTheme === theme.key}
+              className={`swatch ${selected.key === theme.key ? 'selected' : ''}`}
+              aria-label={theme.label} aria-pressed={selected.key === theme.key}
               onClick={() => send('setAaTheme', { theme: theme.key })}>
-              <span className="swatch-dot" style={{ background: `linear-gradient(150deg, ${theme.c1}, ${theme.c2})` }} />
+              <span className="swatch-dot" style={{ background: `linear-gradient(150deg, ${theme.c1}, ${theme.c2})` }}>
+                {selected.key === theme.key && <Check size={18} strokeWidth={3} aria-hidden="true" />}
+              </span>
               <span>{theme.label}</span>
             </button>
           ))}
