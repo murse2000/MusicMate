@@ -32,6 +32,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
 import java.util.function.Consumer;
@@ -68,7 +69,8 @@ final class AudioLibrary {
     private final LinkedHashMap<String, Playlist> playlists = new LinkedHashMap<>();
     private final LinkedHashSet<String> favorites = new LinkedHashSet<>();
     private final Set<String> removed;
-    private final Set<Runnable> listeners = new HashSet<>();
+    private final Set<Runnable> listeners = new CopyOnWriteArraySet<>();
+    private final Set<Runnable> statsListeners = new CopyOnWriteArraySet<>();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService scanner = Executors.newSingleThreadExecutor();
 
@@ -130,24 +132,53 @@ final class AudioLibrary {
             for (String file : files) cached.add(file.replaceAll("-(online|local)\\.lrc$", ""));
         }
         TrackDetails details = new TrackDetails(context);
+        Set<String> checked = new HashSet<>();
+        try {
+            JSONArray rows = new JSONArray(preferences.getString("lyricsChecked", "[]"));
+            for (int i = 0; i < rows.length(); i++) {
+                String id = rows.optString(i);
+                if (!id.isEmpty()) checked.add(id);
+            }
+        } catch (JSONException ignored) {
+        }
+        // 파일 읽기는 라이브러리 락 밖에서 한다. 락을 잡은 채 I/O를 하면 메인 스레드의
+        // 조회가 막혀 차량 연결/재생 시작이 스캔이 끝날 때까지 멈춘다.
+        List<Song> snapshot;
+        synchronized (this) {
+            snapshot = new ArrayList<>(songs.values());
+        }
+        List<Song> updates = new ArrayList<>();
+        boolean checkedChanged = false;
+        for (Song song : snapshot) {
+            boolean synced = cached.contains(song.id());
+            boolean lyrics = song.lyrics();
+            if (!lyrics && !checked.contains(song.id())) {
+                try {
+                    lyrics = !details.lyrics(song.uri()).isEmpty();
+                } catch (RuntimeException ignored) {
+                }
+                checked.add(song.id());
+                checkedChanged = true;
+            }
+            if (lyrics != song.lyrics() || synced != song.synced()) {
+                updates.add(new Song(song.id(), song.uri(), song.title(), song.artist(),
+                        song.album(), song.duration(), song.addedAt(), lyrics, synced,
+                        song.playCount(), song.lastPlayedAt()));
+            }
+        }
         boolean changed = false;
         synchronized (this) {
-            for (Song song : new ArrayList<>(songs.values())) {
-                boolean synced = cached.contains(song.id());
-                boolean lyrics = song.lyrics();
-                if (!lyrics) {
-                    try {
-                        lyrics = !details.lyrics(song.uri()).isEmpty();
-                    } catch (RuntimeException ignored) {
-                    }
-                }
-                if (lyrics != song.lyrics() || synced != song.synced()) {
-                    songs.put(song.id(), new Song(song.id(), song.uri(), song.title(), song.artist(),
-                            song.album(), song.duration(), song.addedAt(), lyrics, synced,
-                            song.playCount(), song.lastPlayedAt()));
+            for (Song updated : updates) {
+                Song current = songs.get(updated.id());
+                if (current != null && current.uri().equals(updated.uri())) {
+                    songs.put(updated.id(), updated);
                     changed = true;
                 }
             }
+            if (checked.retainAll(new HashSet<>(songs.keySet()))) checkedChanged = true;
+        }
+        if (checkedChanged) {
+            preferences.edit().putString("lyricsChecked", new JSONArray(checked).toString()).apply();
         }
         if (changed) persist();
     }
@@ -157,15 +188,12 @@ final class AudioLibrary {
         if (old == null) return;
         songs.put(id, new Song(id, old.uri(), old.title(), old.artist(), old.album(), old.duration(),
                 old.addedAt(), old.lyrics(), old.synced(), old.playCount() + 1, System.currentTimeMillis()));
-        persist();
-    }
-
-    synchronized void updateLyricsFlags(String id, boolean lyrics, boolean synced) {
-        Song old = songs.get(id);
-        if (old == null || (old.lyrics() == lyrics && old.synced() == synced)) return;
-        songs.put(id, new Song(id, old.uri(), old.title(), old.artist(), old.album(), old.duration(),
-                old.addedAt(), lyrics, synced, old.playCount(), old.lastPlayedAt()));
-        persist();
+        // 재생 통계 변경은 목록 구조 변경이 아니므로 구조 리스너(전체 목록 재전송/폴더 갱신)를
+        // 깨우지 않고 통계 전용 리스너에만 알린다.
+        persist(false);
+        main.post(() -> {
+            for (Runnable listener : statsListeners) listener.run();
+        });
     }
 
     synchronized List<Song> recentlyPlayed() {
@@ -226,6 +254,8 @@ final class AudioLibrary {
 
     void addListener(Runnable listener) { listeners.add(listener); }
     void removeListener(Runnable listener) { listeners.remove(listener); }
+    void addStatsListener(Runnable listener) { statsListeners.add(listener); }
+    void removeStatsListener(Runnable listener) { statsListeners.remove(listener); }
 
     synchronized JSONObject forInterface() {
         try {
@@ -258,8 +288,17 @@ final class AudioLibrary {
     synchronized void updateTags(String id, String title, String artist, String album, Uri uri) {
         Song old = songs.get(id);
         if (old == null) return;
+        updateTags(id, title, artist, album, uri, old.lyrics(), old.synced());
+    }
+
+    synchronized void updateTags(String id, String title, String artist, String album, Uri uri,
+                                 boolean lyrics, boolean synced) {
+        Song old = songs.get(id);
+        if (old == null) return;
+        if (old.uri().equals(uri) && old.title().equals(title) && old.artist().equals(artist)
+                && old.album().equals(album) && old.lyrics() == lyrics && old.synced() == synced) return;
         songs.put(id, new Song(id, uri, title, artist, album, old.duration(), old.addedAt(),
-                old.lyrics(), old.synced(), old.playCount(), old.lastPlayedAt()));
+                lyrics, synced, old.playCount(), old.lastPlayedAt()));
         persist();
     }
 
@@ -526,6 +565,10 @@ final class AudioLibrary {
     }
 
     private void persist() {
+        persist(true);
+    }
+
+    private void persist(boolean notifyListeners) {
         try {
             JSONArray json = new JSONArray();
             for (Song song : songs.values()) json.put(song.toJson(true));
@@ -534,8 +577,9 @@ final class AudioLibrary {
         } catch (JSONException e) {
             throw new IllegalStateException(e);
         }
+        if (!notifyListeners) return;
         main.post(() -> {
-            for (Runnable listener : new ArrayList<>(listeners)) listener.run();
+            for (Runnable listener : listeners) listener.run();
         });
     }
 

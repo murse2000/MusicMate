@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AudioLines, Download, House, ListMusic, Power, Settings } from 'lucide-react';
 import { GlassTabs } from './vendor/liquid-glass/glass-tabs';
@@ -16,6 +16,15 @@ const tabs = [
   { value: 'download', label: '다운로드', icon: <Download aria-hidden="true" /> },
   { value: 'settings', label: '설정', icon: <Settings aria-hidden="true" /> },
 ];
+
+const MemoDownloadScreen = memo(DownloadScreen, (prev, next) =>
+  prev.active === next.active && prev.download.state === next.download.state
+  && prev.download.url === next.download.url && prev.download.fields === next.download.fields
+  && prev.download.folderOptions === next.download.folderOptions);
+
+const MemoSettingsScreen = memo(SettingsScreen, (prev, next) =>
+  prev.song?.id === next.song?.id && prev.state.aaTheme === next.state.aaTheme
+  && prev.state.bgEffect === next.state.bgEffect && prev.state.appVersion === next.state.appVersion);
 
 function App() {
   const [tab, setTab] = useState('home');
@@ -158,8 +167,8 @@ function App() {
         <div hidden={tab !== 'playlist'}><Library library={library} playback={playback} savedPlaylist={savedPlaylist}
           lyricsCandidates={download.state.lyricsCandidates} lyricsSearching={download.state.lyricsSearching}
           bulkLyrics={download.state.bulkLyrics} /></div>
-        <DownloadScreen download={download} active={tab === 'download'} />
-        {tab === 'settings' && <SettingsScreen state={download.state}
+        <MemoDownloadScreen download={download} active={tab === 'download'} />
+        {tab === 'settings' && <MemoSettingsScreen state={download.state}
           song={library.songs.find(song => song.id === (playback.id || playback.lastId)) || library.songs[0]} />}
       </main>
       {exitShow && (

@@ -12,13 +12,16 @@ export function Player({ library, playback, lyrics, navigate }) {
   const queueListRef = useRef(null);
   const section = useRef(null);
   const { songs, favorites } = library;
-  const current = songs.find((song) => song.id === playback.id);
-  const previous = songs.find((song) => song.id === playback.lastId);
+  const songMap = useMemo(() => new Map(songs.map((entry) => [entry.id, entry])), [songs]);
+  const current = songMap.get(playback.id);
+  const previous = songMap.get(playback.lastId);
   const song = current || previous || songs[0];
   const actualQueue = Boolean(current && playback.queue?.length);
-  const queue = actualQueue
-    ? playback.queue.map((id, index) => ({ song: songs.find((entry) => entry.id === id), index })).filter((entry) => entry.song)
-    : songs.map((song, index) => ({ song, index }));
+  const queueKey = playback.queue ? playback.queue.join('\u0001') : '';
+  const queue = useMemo(() => (actualQueue
+    ? playback.queue.map((id, index) => ({ song: songMap.get(id), index })).filter((entry) => entry.song)
+    : songs.map((entry, index) => ({ song: entry, index }))),
+    [actualQueue, queueKey, songMap, songs]);
   const duration = current ? playback.duration || song?.duration || 0 : song?.duration || 0;
   const playing = Boolean(current && playback.playing);
   const position = current ? Math.min(duration || 0, playback.position || 0) : 0;

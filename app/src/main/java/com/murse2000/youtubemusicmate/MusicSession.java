@@ -313,8 +313,17 @@ final class MusicSession {
             toast("곡 정보를 찾을 수 없습니다.");
             return;
         }
+        if (id.equals(PlaybackService.currentSongId())) {
+            toast("재생 중인 곡은 다른 곡으로 넘긴 뒤 태그를 수정해 주세요.");
+            return;
+        }
         Thread thread = new Thread(() -> {
             try {
+                // 대기 중 재생이 이 곡으로 넘어갔을 수 있으므로 작업 직전에 다시 확인한다.
+                if (id.equals(PlaybackService.currentSongId())) {
+                    toast("재생 중인 곡은 다른 곡으로 넘긴 뒤 태그를 수정해 주세요.");
+                    return;
+                }
                 MusicEngine.Track edited = new MusicEngine.Track(song.uri().toString(), title, artist, album,
                         (int) (song.duration() / 1000), null, "");
                 Uri newUri = engine.retag(song.uri(), edited);
@@ -410,9 +419,17 @@ final class MusicSession {
             toast("선택한 가사를 찾을 수 없습니다. 다시 검색해 주세요.");
             return;
         }
+        if (id.equals(PlaybackService.currentSongId())) {
+            toast("재생 중인 곡의 가사는 다른 곡으로 넘긴 뒤 바꿔 주세요.");
+            return;
+        }
         final MusicEngine.LyricsCandidate chosen = candidate;
         Thread thread = new Thread(() -> {
             try {
+                if (id.equals(PlaybackService.currentSongId())) {
+                    toast("재생 중인 곡의 가사는 다른 곡으로 넘긴 뒤 바꿔 주세요.");
+                    return;
+                }
                 applyCandidate(song, chosen);
                 removeLyricsFailed(id);
                 synchronized (MusicSession.this) {
@@ -438,11 +455,11 @@ final class MusicSession {
                 (int) (song.duration() / 1000), null, "");
         Uri newUri = engine.retag(song.uri(), edited, plain);
         AudioLibrary library = AudioLibrary.get(context);
-        library.updateTags(song.id(), song.title(), song.artist(), song.album(), newUri);
         if (!chosen.synced().isEmpty()) {
             new LyricsStore(context).cacheOnline(song.id(), chosen.synced());
         }
-        library.updateLyricsFlags(song.id(), true, !chosen.synced().isEmpty());
+        // 태그/가사 플래그를 한 번의 저장으로 반영한다.
+        library.updateTags(song.id(), song.title(), song.artist(), song.album(), newUri, true, !chosen.synced().isEmpty());
     }
 
     private volatile boolean bulkRunning;
@@ -513,15 +530,24 @@ final class MusicSession {
             int failed = 0;
             for (AudioLibrary.Song song : targets) {
                 if (bulkCancel) break;
+                // 재생 중인 곡은 파일을 다시 쓸 수 없으므로 건너뛴다(다음 실행에서 처리).
+                if (song.id().equals(PlaybackService.currentSongId())) {
+                    bulkDone++;
+                    main.post(this::refresh);
+                    continue;
+                }
                 try {
                     String clean = cleanTitle(song.title());
                     java.util.List<MusicEngine.LyricsCandidate> results =
                             engine.searchLyrics(clean, song.artist(), song.album(), 0);
                     MusicEngine.LyricsCandidate best = pickBest(results, song);
                     if (best != null) {
-                        applyCandidate(song, best);
-                        applied++;
-                        removeLyricsFailed(song.id());
+                        // 검색하는 동안 현재 재생 곡이 이 곡으로 바뀌었을 수 있다.
+                        if (!song.id().equals(PlaybackService.currentSongId())) {
+                            applyCandidate(song, best);
+                            applied++;
+                            removeLyricsFailed(song.id());
+                        }
                     } else {
                         failed++;
                         addLyricsFailed(song.id());

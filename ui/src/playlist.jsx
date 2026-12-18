@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown, ArrowLeft, ArrowUp, AudioLines, ChevronRight, Disc3, Heart, ListMusic,
   Music2, Pencil, Play, Plus, Search, Trash2, UserRound, X,
@@ -10,7 +10,7 @@ const filters = [
   ['all', '전체 곡'], ['playlists', '플레이리스트'], ['favorites', '즐겨찾기'], ['recent', '최근 재생'], ['frequent', '자주 듣는 곡'], ['artist', '가수'], ['album', '앨범'],
 ];
 
-export function Library({ library, playback, savedPlaylist, lyricsCandidates, lyricsSearching, bulkLyrics }) {
+function LibraryView({ library, playback, savedPlaylist, lyricsCandidates, lyricsSearching, bulkLyrics }) {
   const [category, setCategory] = useState('all');
   const [detail, setDetail] = useState(null);
   const [editing, setEditing] = useState(null);
@@ -204,6 +204,23 @@ export function Library({ library, playback, savedPlaylist, lyricsCandidates, ly
     </section>
   );
 }
+
+// 재생 위치 갱신(650ms/160ms)마다 숨겨진 라이브러리 목록 전체가 다시 그려지지 않도록
+// 이 화면이 실제로 쓰는 값만 비교한다.
+function sameLibraryProps(prev, next) {
+  const a = prev.playback || {};
+  const b = next.playback || {};
+  const bulkA = prev.bulkLyrics || {};
+  const bulkB = next.bulkLyrics || {};
+  return prev.library === next.library
+    && a.id === b.id && a.playing === b.playing && a.ready === b.ready && a.message === b.message
+    && prev.savedPlaylist === next.savedPlaylist
+    && prev.lyricsCandidates === next.lyricsCandidates
+    && prev.lyricsSearching === next.lyricsSearching
+    && bulkA.running === bulkB.running && bulkA.done === bulkB.done && bulkA.total === bulkB.total;
+}
+
+export const Library = memo(LibraryView, sameLibraryProps);
 
 function SongRow({ song, favorite, active, playing, enabled, allowRemove, play, onLongPress }) {
   const pressTimer = useRef(null);

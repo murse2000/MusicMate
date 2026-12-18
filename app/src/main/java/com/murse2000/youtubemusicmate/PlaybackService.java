@@ -107,9 +107,14 @@ public final class PlaybackService extends MediaLibraryService {
     private String lastCountedId = "";
     private Set<String> browsedGroups = Collections.emptySet();
     private final Runnable libraryListener = this::libraryChanged;
+    private final Runnable statsListener = this::statsChanged;
     private final SharedPreferences.OnSharedPreferenceChangeListener themeListener = (prefs, key) -> {
         if ("bgEffect".equals(key) || "aaTheme".equals(key)) refreshArtwork();
     };
+    // 현재 재생 중인(일시정지 포함) 곡 id. 이 곡은 파일을 다시 쓰는 태그 수정/가사 적용을 피한다.
+    private static volatile String activeSongId = "";
+
+    static String currentSongId() { return activeSongId; }
     @Override
     public void onCreate() {
         super.onCreate();
@@ -127,9 +132,13 @@ public final class PlaybackService extends MediaLibraryService {
         player.addListener(new Player.Listener() {
             @Override
             public void onEvents(Player source, Player.Events events) {
-                if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_IS_PLAYING_CHANGED,
-                        Player.EVENT_POSITION_DISCONTINUITY)) rememberPosition();
-                if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) {
+                updateCurrentSong();
+                boolean transition = events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION);
+                if (transition) rememberPosition(true);
+                else if (events.containsAny(Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_POSITION_DISCONTINUITY)) {
+                    rememberPosition(false);
+                }
+                if (transition) {
                     recordCurrentPlay();
                 }
                 if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_REPEAT_MODE_CHANGED,
@@ -156,6 +165,7 @@ public final class PlaybackService extends MediaLibraryService {
                 .setSessionActivity(sessionActivity)
                 .build();
         library.addListener(libraryListener);
+        library.addStatsListener(statsListener);
         getSharedPreferences("music", MODE_PRIVATE).registerOnSharedPreferenceChangeListener(themeListener);
         updateBrowseGroups();
     }
@@ -169,26 +179,41 @@ public final class PlaybackService extends MediaLibraryService {
     public void onDestroy() {
         getSharedPreferences("music", MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(themeListener);
         library.removeListener(libraryListener);
-        rememberPosition();
+        library.removeStatsListener(statsListener);
+        activeSongId = "";
+        rememberPosition(true);
         session.release();
         player.release();
         super.onDestroy();
     }
 
-    private void rememberPosition() {
+    private void updateCurrentSong() {
+        MediaItem current = player == null ? null : player.getCurrentMediaItem();
+        activeSongId = current == null ? "" : songKey(current.mediaId);
+    }
+
+    private static String songKey(String mediaId) {
+        return mediaId.contains("/") ? trackId(mediaId) : mediaId;
+    }
+
+    private void rememberPosition(boolean includeQueue) {
         MediaItem current = player.getCurrentMediaItem();
-        if (current != null && library.find(current.mediaId) != null) {
-            JSONArray queue = new JSONArray();
-            for (int index = 0; index < player.getMediaItemCount(); index++) queue.put(player.getMediaItemAt(index).mediaId);
-            lastPlayback.edit().putString("id", current.mediaId).putLong("position", player.getCurrentPosition())
-                    .putString("queue", queue.toString()).apply();
+        if (current != null && library.find(songKey(current.mediaId)) != null) {
+            SharedPreferences.Editor editor = lastPlayback.edit()
+                    .putString("id", current.mediaId).putLong("position", player.getCurrentPosition());
+            if (includeQueue) {
+                JSONArray queue = new JSONArray();
+                for (int index = 0; index < player.getMediaItemCount(); index++) queue.put(player.getMediaItemAt(index).mediaId);
+                editor.putString("queue", queue.toString());
+            }
+            editor.apply();
         }
     }
 
     private void recordCurrentPlay() {
         MediaItem current = player.getCurrentMediaItem();
         if (current == null) return;
-        String songId = current.mediaId.contains("/") ? trackId(current.mediaId) : current.mediaId;
+        String songId = songKey(current.mediaId);
         if (library.find(songId) == null || songId.equals(lastCountedId)) return;
         lastCountedId = songId;
         library.recordPlay(songId);
@@ -196,8 +221,9 @@ public final class PlaybackService extends MediaLibraryService {
 
     private void libraryChanged() {
         for (int index = player.getMediaItemCount() - 1; index >= 0; index--) {
-            if (library.find(player.getMediaItemAt(index).mediaId) == null) player.removeMediaItem(index);
+            if (library.find(songKey(player.getMediaItemAt(index).mediaId)) == null) player.removeMediaItem(index);
         }
+        refreshQueuedItems();
         session.notifyChildrenChanged(ALL, library.snapshot().size(), null);
         session.notifyChildrenChanged(FAVORITES, library.favorites().size(), null);
         session.notifyChildrenChanged(RECENT, library.recentlyAdded().size(), null);
@@ -208,6 +234,59 @@ public final class PlaybackService extends MediaLibraryService {
         for (AudioLibrary.Playlist list : lists) session.notifyChildrenChanged(LIST_PREFIX + list.id(), list.tracks().size(), null);
         updateBrowseGroups();
         updatePlaybackButtons();
+    }
+
+    // 재생 통계(재생 횟수/최근 재생)만 바뀌었을 때는 해당 폴더 두 곳만 알린다.
+    private void statsChanged() {
+        if (session == null) return;
+        session.notifyChildrenChanged(RECENT_PLAYED, library.recentlyPlayed().size(), null);
+        session.notifyChildrenChanged(TOP_PLAYED, library.mostPlayed().size(), null);
+    }
+
+    // 태그 수정 등으로 곡의 URI/제목이 바뀌면 아직 재생하지 않은 대기열 항목을 새 정보로 바꾼다.
+    // 현재 재생 중인 항목은 건드리지 않는다(소스가 다시 준비되어 재생이 끊길 수 있음).
+    private void refreshQueuedItems() {
+        int current = player.getCurrentMediaItemIndex();
+        int count = player.getMediaItemCount();
+        int runStart = -1;
+        List<MediaItem> run = new ArrayList<>();
+        for (int index = 0; index < count; index++) {
+            MediaItem original = player.getMediaItemAt(index);
+            AudioLibrary.Song song = index == current ? null : library.find(songKey(original.mediaId));
+            if (song != null && queueItemStale(original, song)) {
+                if (runStart < 0) runStart = index;
+                run.add(refreshedItem(original, song));
+            } else if (runStart >= 0) {
+                player.replaceMediaItems(runStart, runStart + run.size(), run);
+                runStart = -1;
+                run = new ArrayList<>();
+            }
+        }
+        if (runStart >= 0) player.replaceMediaItems(runStart, runStart + run.size(), run);
+    }
+
+    private static boolean queueItemStale(MediaItem original, AudioLibrary.Song song) {
+        if (original.localConfiguration != null && original.localConfiguration.uri != null
+                && !original.localConfiguration.uri.equals(song.uri())) return true;
+        MediaMetadata meta = original.mediaMetadata;
+        return !sameText(meta.title, song.title()) || !sameText(meta.artist, artistLabel(song))
+                || !sameText(meta.albumTitle, song.album());
+    }
+
+    private MediaItem refreshedItem(MediaItem original, AudioLibrary.Song song) {
+        MediaMetadata metadata = original.mediaMetadata.buildUpon()
+                .setTitle(song.title()).setArtist(artistLabel(song)).setAlbumTitle(song.album())
+                .setArtworkUri(PlaybackArtworkProvider.uri(this, song)).build();
+        MediaItem.Builder builder = original.buildUpon().setMediaMetadata(metadata);
+        if (original.localConfiguration != null && original.localConfiguration.uri != null
+                && !original.localConfiguration.uri.equals(song.uri())) builder.setUri(song.uri());
+        return builder.build();
+    }
+
+    private static boolean sameText(CharSequence left, CharSequence right) {
+        String a = left == null ? "" : left.toString();
+        String b = right == null ? "" : right.toString();
+        return a.equals(b);
     }
 
     // 배경 테마/효과가 바뀌면 차량 화면의 목록과 재생 중인 곡 아트워크를 갱신한다.
@@ -225,13 +304,14 @@ public final class PlaybackService extends MediaLibraryService {
             session.notifyChildrenChanged(LIST_PREFIX + list.id(), list.tracks().size(), null);
         }
         updateBrowseGroups();
-        // Refresh artwork across the queue without seeking or replacing the audio sources.
+        // Refresh artwork across the queue. Same URI -> media3 updates metadata in place without
+        // recreating sources (canUpdateMediaItems fast path), so the current track keeps playing.
         int count = player.getMediaItemCount();
         if (count == 0) return;
         List<MediaItem> refreshed = new ArrayList<>(count);
         for (int index = 0; index < count; index++) {
             MediaItem original = player.getMediaItemAt(index);
-            AudioLibrary.Song song = library.find(trackId(original.mediaId));
+            AudioLibrary.Song song = library.find(songKey(original.mediaId));
             if (song != null) {
                 MediaMetadata metadata = original.mediaMetadata.buildUpon()
                         .setArtworkUri(PlaybackArtworkProvider.uri(this, song)).build();
@@ -589,10 +669,14 @@ public final class PlaybackService extends MediaLibraryService {
         return new MediaItem.Builder().setMediaId(id).setMediaMetadata(metadata.build()).build();
     }
 
-    private MediaItem item(AudioLibrary.Song song, boolean playableUri, String mediaId) {
+    private static String artistLabel(AudioLibrary.Song song) {
         String artist = song.artist().trim().isEmpty() ? song.album() : song.artist();
+        return artist.trim().isEmpty() ? "가수 미상" : artist.trim();
+    }
+
+    private MediaItem item(AudioLibrary.Song song, boolean playableUri, String mediaId) {
         MediaMetadata.Builder metadata = new MediaMetadata.Builder().setTitle(song.title())
-                .setArtist(artist.trim().isEmpty() ? "가수 미상" : artist)
+                .setArtist(artistLabel(song))
                 .setAlbumTitle(song.album()).setIsBrowsable(false).setIsPlayable(true).setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
                 .setArtworkUri(PlaybackArtworkProvider.uri(this, song));
         if (song.duration() > 0) metadata.setDurationMs(song.duration());

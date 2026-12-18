@@ -57,9 +57,11 @@ public final class MainActivity extends Activity {
     private TrackDetails details;
     private LyricsStore lyricsStore;
     private final ExecutorService detailWorker = Executors.newFixedThreadPool(2);
-    private final Runnable libraryListener = this::displayLibrary;
-    private final java.util.function.Consumer<JSONObject> sessionListener = this::display;
     private boolean ready;
+    private boolean resumed;
+    private final Runnable libraryListener = this::displayLibrary;
+    private final Runnable statsListener = () -> { if (resumed) displayLibrary(); };
+    private final java.util.function.Consumer<JSONObject> sessionListener = this::display;
     private String requestedTab;
     private String lyricImportId = "";
     private String requestedLyricId = "";
@@ -75,6 +77,7 @@ public final class MainActivity extends Activity {
         lyricsStore = new LyricsStore(getApplicationContext());
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
         library.addListener(libraryListener);
+        library.addStatsListener(statsListener);
         playback = new PlaybackUi(getApplicationContext(), data -> sendToPage("renderPlayback", data.toString()));
         page = new WebView(this);
         page.setBackgroundColor(0xff120e18);
@@ -169,7 +172,9 @@ public final class MainActivity extends Activity {
     }
 
     private void sendToPage(String callback, String data) {
-        if (ready && page != null) {
+        // 화면이 백그라운드(주머니 속 차량 재생 등)일 때는 WebView로 보내지 않는다.
+        // 복귀(onResume) 때 현재 상태를 다시 보내 맞춘다.
+        if (ready && resumed && page != null) {
             page.evaluateJavascript("window." + callback + "(" + JSONObject.quote(data) + ")", null);
         }
     }
@@ -388,12 +393,18 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        resumed = true;
         session.attach(sessionListener);
         playback.setVisible(true);
+        if (ready) {
+            session.refresh();
+            displayLibrary();
+        }
     }
 
     @Override
     protected void onPause() {
+        resumed = false;
         playback.setVisible(false);
         super.onPause();
     }
@@ -402,6 +413,7 @@ public final class MainActivity extends Activity {
     protected void onDestroy() {
         session.detach(sessionListener);
         library.removeListener(libraryListener);
+        library.removeStatsListener(statsListener);
         playback.close();
         detailWorker.shutdownNow();
         ready = false;

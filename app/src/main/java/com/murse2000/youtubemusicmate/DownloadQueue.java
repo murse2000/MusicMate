@@ -3,6 +3,7 @@ package com.murse2000.youtubemusicmate;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.net.Uri;
+import android.os.SystemClock;
 import android.util.Log;
 
 import org.json.JSONArray;
@@ -257,10 +258,18 @@ final class DownloadQueue {
                 item.message = "이미 있는 곡입니다.";
                 return;
             }
+            // 진행률 콜백은 곡당 수십 번 온다. 알림/화면 갱신은 단계가 바뀌거나 0.5초마다만 보낸다.
+            final long[] lastNotify = {0};
+            final String[] lastStage = {""};
             MusicEngine.Saved result = engine.save(track, item.folder, (percent, stage) -> {
                 item.percent = percent;
                 item.message = stage;
-                notifyChanged();
+                long now = SystemClock.elapsedRealtime();
+                if (!stage.equals(lastStage[0]) || now - lastNotify[0] >= 500) {
+                    lastStage[0] = stage;
+                    lastNotify[0] = now;
+                    notifyChanged();
+                }
             });
             if (item.cancelRequested) throw new InterruptedException();
             AudioLibrary library = AudioLibrary.get(context);
