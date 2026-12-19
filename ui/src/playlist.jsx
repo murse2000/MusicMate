@@ -9,9 +9,30 @@ import { GlassButton } from './vendor/liquid-glass/glass-button';
 const filters = [
   ['all', '전체 곡'], ['playlists', '플레이리스트'], ['favorites', '즐겨찾기'], ['recent', '최근 재생'], ['frequent', '자주 듣는 곡'], ['artist', '가수'], ['album', '앨범'],
 ];
+const SORTS = [
+  ['default', '기본순'], ['title', '제목순'], ['artist', '가수순'], ['added', '최근 추가순'], ['played', '최근 재생순'],
+];
+const titleCollator = new Intl.Collator('ko', { numeric: true, sensitivity: 'base' });
+
+function sortSongs(list, mode) {
+  if (mode === 'default') return list;
+  const sorted = list.slice();
+  if (mode === 'title') {
+    sorted.sort((a, b) => titleCollator.compare(a.title || '', b.title || ''));
+  } else if (mode === 'artist') {
+    sorted.sort((a, b) => titleCollator.compare(a.artist || '', b.artist || '')
+      || titleCollator.compare(a.title || '', b.title || ''));
+  } else if (mode === 'added') {
+    sorted.sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0) || titleCollator.compare(a.title || '', b.title || ''));
+  } else if (mode === 'played') {
+    sorted.sort((a, b) => (b.lastPlayedAt || 0) - (a.lastPlayedAt || 0) || titleCollator.compare(a.title || '', b.title || ''));
+  }
+  return sorted;
+}
 
 function LibraryView({ library, playback, savedPlaylist, lyricsCandidates, lyricsSearching, bulkLyrics }) {
   const [category, setCategory] = useState('all');
+  const [sort, setSort] = useState('default');
   const [detail, setDetail] = useState(null);
   const [editing, setEditing] = useState(null);
   const [query, setQuery] = useState('');
@@ -59,9 +80,11 @@ function LibraryView({ library, playback, savedPlaylist, lyricsCandidates, lyric
     : category === 'frequent' ? songs.filter((song) => song.playCount > 0)
       .slice().sort((a, b) => b.playCount - a.playCount || b.lastPlayedAt - a.lastPlayedAt)
     : songs;
-  const visible = scopedTracks.filter((song) => matchesSong(song, term));
+  const sortedTracks = sortSongs(scopedTracks, sort);
+  const visible = sortedTracks.filter((song) => matchesSong(song, term));
   const scope = list ? `playlist:${list.id}` : activeDetail ? `${detail.type}:${detail.id}` : category;
   const title = list?.name ?? (activeDetail ? detail.id || unknown(detail.type) : '재생목록');
+  const showSort = !grouped && !groupedPlaylists && songs.length > 1;
 
   function play(id) { send('playTrack', { id, scope }); }
 
@@ -81,6 +104,11 @@ function LibraryView({ library, playback, savedPlaylist, lyricsCandidates, lyric
       {!activeDetail && <div className="library-categories" role="group" aria-label="음원 분류">
         {filters.map(([value, label]) => <button key={value} type="button" aria-pressed={category === value}
           onClick={() => selectCategory(value)}>{label}</button>)}
+      </div>}
+      {showSort && <div className="library-sort" role="group" aria-label="정렬">
+        <ArrowDown size={15} aria-hidden="true" className="sort-icon" />
+        {SORTS.map(([value, label]) => <button key={value} type="button" aria-pressed={sort === value}
+          onClick={() => setSort(value)}>{label}</button>)}
       </div>}
       {(songs.length > 0 || playlists.length > 0) && <label className="library-search">
         <Search size={18} aria-hidden="true" /><input type="search" aria-label="재생목록 검색" placeholder="재생목록에서 검색"

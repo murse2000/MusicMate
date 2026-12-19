@@ -36,6 +36,7 @@ export function useDownload() {
 export function DownloadScreen({ download, active }) {
   const { state, url, setUrl, fields, setFields, folderOptions, setFolderOptions, metadata } = download;
   const busy = Boolean(state.busy);
+  const qualityLabel = ({ vbr: 'VBR', 320: '320 kbps', 192: '192 kbps', 128: '128 kbps' })[state.downloadQuality] || 'VBR';
   const track = url.trim() === state.url ? state.track : null;
   const [selected, setSelected] = useState(new Set());
   const [selectionKey, setSelectionKey] = useState('');
@@ -86,8 +87,8 @@ export function DownloadScreen({ download, active }) {
             <h1 id="hero-title">음원을<br /><span>MP3로 저장</span></h1>
             <p>유튜브 영상 링크를 붙여넣으세요.</p>
           </div>
-          <GlassCard tint={0.33} blur={4} optics={heroOptics} className="format-card rounded-full" aria-label="고음질 가변 비트레이트 MP3">
-            <Music2 size={15} aria-hidden="true" /><span>MP3 · VBR</span>
+          <GlassCard tint={0.33} blur={4} optics={heroOptics} className="format-card rounded-full" aria-label="다운로드 음질과 음량 정규화 설정">
+            <Music2 size={15} aria-hidden="true" /><span>{`MP3 · ${qualityLabel}${state.normalizeVolume === false ? '' : ' · 음량 정규화'}`}</span>
           </GlassCard>
         </section>
 

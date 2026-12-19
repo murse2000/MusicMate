@@ -20,6 +20,9 @@ import org.json.JSONObject;
 
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.YearMonth;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -49,10 +52,10 @@ final class AudioLibrary {
                 boolean lyrics, boolean synced, int playCount, long lastPlayedAt) {
         private JSONObject toJson(boolean includeUri) throws JSONException {
             JSONObject data = new JSONObject().put("id", id).put("title", title).put("artist", artist)
-                    .put("album", album).put("duration", duration)
+                    .put("album", album).put("duration", duration).put("addedAt", addedAt)
                     .put("lyrics", lyrics).put("synced", synced)
                     .put("playCount", playCount).put("lastPlayedAt", lastPlayedAt);
-            if (includeUri) data.put("uri", uri.toString()).put("addedAt", addedAt);
+            if (includeUri) data.put("uri", uri.toString());
             return data;
         }
     }
@@ -63,11 +66,17 @@ final class AudioLibrary {
         }
     }
 
+    record PlayEvent(String songId, long at, long durationMs) { }
+
+    private static final int MAX_PLAY_LOG = 5000;
+    private static final long PLAY_LOG_RETENTION_MS = 400L * 24 * 60 * 60 * 1000;
+
     private final Context context;
     private final SharedPreferences preferences;
     private final LinkedHashMap<String, Song> songs = new LinkedHashMap<>();
     private final LinkedHashMap<String, Playlist> playlists = new LinkedHashMap<>();
     private final LinkedHashSet<String> favorites = new LinkedHashSet<>();
+    private final List<PlayEvent> playLog = new ArrayList<>();
     private final Set<String> removed;
     private final Set<Runnable> listeners = new CopyOnWriteArraySet<>();
     private final Set<Runnable> statsListeners = new CopyOnWriteArraySet<>();
@@ -116,6 +125,18 @@ final class AudioLibrary {
             }
         } catch (JSONException e) {
             Log.w("AudioLibrary", "Could not read playlists", e);
+        }
+        try {
+            JSONArray events = new JSONArray(preferences.getString("play_log", "[]"));
+            for (int index = 0; index < events.length(); index++) {
+                JSONArray row = events.optJSONArray(index);
+                if (row == null || row.length() < 2) continue;
+                String songId = row.optString(0, "");
+                long at = row.optLong(1, 0);
+                if (!songId.isEmpty() && at > 0) playLog.add(new PlayEvent(songId, at, row.optLong(2, 0)));
+            }
+        } catch (JSONException e) {
+            Log.w("AudioLibrary", "Could not read the play log", e);
         }
         if (deduped) persist();
         scanner.execute(() -> {
@@ -186,14 +207,99 @@ final class AudioLibrary {
     synchronized void recordPlay(String id) {
         Song old = songs.get(id);
         if (old == null) return;
+        long now = System.currentTimeMillis();
         songs.put(id, new Song(id, old.uri(), old.title(), old.artist(), old.album(), old.duration(),
-                old.addedAt(), old.lyrics(), old.synced(), old.playCount() + 1, System.currentTimeMillis()));
+                old.addedAt(), old.lyrics(), old.synced(), old.playCount() + 1, now));
         // 재생 통계 변경은 목록 구조 변경이 아니므로 구조 리스너(전체 목록 재전송/폴더 갱신)를
         // 깨우지 않고 통계 전용 리스너에만 알린다.
         persist(false);
+        playLog.add(new PlayEvent(id, now, old.duration()));
+        long cutoff = now - PLAY_LOG_RETENTION_MS;
+        while (!playLog.isEmpty() && (playLog.get(0).at() < cutoff || playLog.size() > MAX_PLAY_LOG)) {
+            playLog.remove(0);
+        }
+        JSONArray log = new JSONArray();
+        for (PlayEvent event : playLog) {
+            log.put(new JSONArray().put(event.songId()).put(event.at()).put(event.durationMs()));
+        }
+        preferences.edit().putString("play_log", log.toString()).apply();
         main.post(() -> {
             for (Runnable listener : statsListeners) listener.run();
         });
+    }
+
+    // 월별 청취 리포트: 재생 횟수, 총 재생 시간, 최다 곡/가수.
+    synchronized JSONObject usageReport() throws JSONException {
+        Map<String, MonthBucket> months = new java.util.TreeMap<>(Collections.reverseOrder());
+        for (PlayEvent event : playLog) {
+            String key = YearMonth.from(Instant.ofEpochMilli(event.at()).atZone(ZoneId.systemDefault())).toString();
+            MonthBucket bucket = months.computeIfAbsent(key, MonthBucket::new);
+            long duration = Math.max(0, event.durationMs());
+            bucket.plays++;
+            bucket.totalMs += duration;
+            Song song = songs.get(event.songId());
+            if (song == null) continue;
+            SongCount songCount = bucket.songs.computeIfAbsent(song.id(),
+                    id -> new SongCount(song.title(), song.artist()));
+            songCount.plays++;
+            songCount.totalMs += duration;
+            String artistName = song.artist().trim().isEmpty() ? "가수 미상" : song.artist().trim();
+            ArtistCount artistCount = bucket.artists.computeIfAbsent(artistName, ArtistCount::new);
+            artistCount.plays++;
+            artistCount.totalMs += duration;
+        }
+        JSONArray reportMonths = new JSONArray();
+        for (MonthBucket bucket : months.values()) {
+            YearMonth yearMonth = YearMonth.parse(bucket.month);
+            List<SongCount> topSongs = new ArrayList<>(bucket.songs.values());
+            topSongs.sort(Comparator.comparingInt((SongCount c) -> -c.plays)
+                    .thenComparing(c -> -c.totalMs).thenComparing(c -> c.title));
+            JSONArray songsJson = new JSONArray();
+            for (int i = 0; i < Math.min(3, topSongs.size()); i++) {
+                SongCount c = topSongs.get(i);
+                songsJson.put(new JSONObject().put("title", c.title).put("artist", c.artist)
+                        .put("plays", c.plays).put("totalMs", c.totalMs));
+            }
+            List<ArtistCount> topArtists = new ArrayList<>(bucket.artists.values());
+            topArtists.sort(Comparator.comparingInt((ArtistCount c) -> -c.plays)
+                    .thenComparing(c -> -c.totalMs).thenComparing(c -> c.name));
+            JSONArray artistsJson = new JSONArray();
+            for (int i = 0; i < Math.min(3, topArtists.size()); i++) {
+                ArtistCount c = topArtists.get(i);
+                artistsJson.put(new JSONObject().put("name", c.name)
+                        .put("plays", c.plays).put("totalMs", c.totalMs));
+            }
+            reportMonths.put(new JSONObject()
+                    .put("month", bucket.month)
+                    .put("label", yearMonth.getYear() + "년 " + yearMonth.getMonthValue() + "월")
+                    .put("plays", bucket.plays).put("totalMs", bucket.totalMs)
+                    .put("topSongs", songsJson).put("topArtists", artistsJson));
+        }
+        return new JSONObject().put("months", reportMonths).put("events", playLog.size());
+    }
+
+    private static final class MonthBucket {
+        final String month;
+        int plays;
+        long totalMs;
+        final Map<String, SongCount> songs = new HashMap<>();
+        final Map<String, ArtistCount> artists = new HashMap<>();
+        MonthBucket(String month) { this.month = month; }
+    }
+
+    private static final class SongCount {
+        final String title;
+        final String artist;
+        int plays;
+        long totalMs;
+        SongCount(String title, String artist) { this.title = title; this.artist = artist; }
+    }
+
+    private static final class ArtistCount {
+        final String name;
+        int plays;
+        long totalMs;
+        ArtistCount(String name) { this.name = name; }
     }
 
     synchronized List<Song> recentlyPlayed() {

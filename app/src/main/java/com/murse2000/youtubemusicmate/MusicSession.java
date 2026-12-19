@@ -52,6 +52,8 @@ final class MusicSession {
     private String message = "";
     private String tone = "";
     private int progress = -1;
+    private volatile JSONObject cleanup = new JSONObject();
+    private volatile JSONObject report;
 
     private MusicSession(Context context) {
         this.context = context;
@@ -99,6 +101,10 @@ final class MusicSession {
                     .put("message", message).put("tone", tone).put("progress", progress)
                     .put("aaTheme", preferences.getString("aaTheme", "auto"))
                     .put("bgEffect", preferences.getString("bgEffect", "none"))
+                    .put("downloadQuality", preferences.getString("downloadQuality", "vbr"))
+                    .put("normalizeVolume", preferences.getBoolean("normalizeVolume", true))
+                    .put("cleanup", cleanup)
+                    .put("report", report == null ? JSONObject.NULL : report)
                     .put("appVersion", BuildConfig.VERSION_NAME)
                     .put("lyricsSearching", lyricsSearching)
                     .put("bulkLyrics", new JSONObject()
@@ -175,6 +181,130 @@ final class MusicSession {
         if (effect == null || !BG_EFFECTS.contains(effect)) return;
         preferences.edit().putString("bgEffect", effect).apply();
         refresh();
+    }
+
+    private static final java.util.Set<String> DOWNLOAD_QUALITIES =
+            new java.util.HashSet<>(java.util.Arrays.asList("vbr", "320", "192", "128"));
+
+    void setDownloadQuality(String quality) {
+        if (quality == null || !DOWNLOAD_QUALITIES.contains(quality)) return;
+        preferences.edit().putString("downloadQuality", quality).apply();
+        refresh();
+    }
+
+    void setNormalizeVolume(boolean enabled) {
+        preferences.edit().putBoolean("normalizeVolume", enabled).apply();
+        refresh();
+    }
+
+    void scanCleanup() {
+        // 백그라운드 작업 스레드에서도 호출되므로 상태 갱신은 메인 스레드로 넘긴다.
+        main.post(this::beginCleanupScan);
+    }
+
+    private void beginCleanupScan() {
+        try {
+            cleanup = new JSONObject().put("scanned", false).put("scanning", true);
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
+        refresh();
+        Thread thread = new Thread(() -> {
+            JSONObject result = LibraryCleanup.scan(context, AudioLibrary.get(context));
+            cleanup = result;
+            main.post(this::refresh);
+        }, "musicmate-cleanup-scan");
+        thread.start();
+    }
+
+    void cleanupRemoveMissing() {
+        JSONObject snapshot = cleanup;
+        org.json.JSONArray missing = snapshot.optJSONArray("missing");
+        if (missing == null || missing.length() == 0) return;
+        Thread thread = new Thread(() -> {
+            AudioLibrary library = AudioLibrary.get(context);
+            int removed = 0;
+            for (int i = 0; i < missing.length(); i++) {
+                JSONObject item = missing.optJSONObject(i);
+                if (item == null) continue;
+                String id = item.optString("id", "");
+                if (id.isEmpty()) continue;
+                library.remove(id);
+                removed++;
+            }
+            toast(removed + "곡을 목록에서 제거했습니다.");
+            scanCleanup();
+        }, "musicmate-cleanup-missing");
+        thread.start();
+    }
+
+    void cleanupImportUntracked() {
+        JSONObject snapshot = cleanup;
+        org.json.JSONArray untracked = snapshot.optJSONArray("untracked");
+        if (untracked == null || untracked.length() == 0) return;
+        java.util.List<Uri> uris = new java.util.ArrayList<>();
+        for (int i = 0; i < untracked.length(); i++) {
+            JSONObject item = untracked.optJSONObject(i);
+            if (item == null) continue;
+            String uri = item.optString("uri", "");
+            if (!uri.isEmpty()) {
+                Uri parsed = Uri.parse(uri);
+                if ("content".equals(parsed.getScheme())) uris.add(parsed);
+            }
+        }
+        if (uris.isEmpty()) {
+            toast("추가할 수 있는 파일이 없습니다.");
+            return;
+        }
+        AudioLibrary.get(context).importDocuments(uris, count -> {
+            toast(count + "곡을 라이브러리에 추가했습니다.");
+            scanCleanup();
+        });
+    }
+
+    void cleanupDedupe() {
+        JSONObject snapshot = cleanup;
+        org.json.JSONArray groups = snapshot.optJSONArray("duplicateGroups");
+        if (groups == null || groups.length() == 0) return;
+        Thread thread = new Thread(() -> {
+            AudioLibrary library = AudioLibrary.get(context);
+            String active = PlaybackService.currentSongId();
+            int removed = 0;
+            for (int i = 0; i < groups.length(); i++) {
+                JSONObject group = groups.optJSONObject(i);
+                if (group == null) continue;
+                org.json.JSONArray remove = group.optJSONArray("remove");
+                if (remove == null) continue;
+                for (int j = 0; j < remove.length(); j++) {
+                    JSONObject item = remove.optJSONObject(j);
+                    if (item == null) continue;
+                    String id = item.optString("id", "");
+                    String uri = item.optString("uri", "");
+                    // 재생 중인 곡은 건드리지 않는다.
+                    if (id.isEmpty() || id.equals(active)) continue;
+                    if (!id.isEmpty()) {
+                        library.remove(id);
+                        removed++;
+                    }
+                    if (!uri.isEmpty()) engine.deleteFile(Uri.parse(uri));
+                }
+            }
+            toast(removed + "곡의 중복을 정리했습니다.");
+            scanCleanup();
+        }, "musicmate-cleanup-dupes");
+        thread.start();
+    }
+
+    void loadReport() {
+        Thread thread = new Thread(() -> {
+            try {
+                report = AudioLibrary.get(context).usageReport();
+                main.post(this::refresh);
+            } catch (Exception e) {
+                Log.w("YoutubeMusicMate", "Usage report failed", e);
+            }
+        }, "musicmate-usage-report");
+        thread.start();
     }
 
     void receiveLink(CharSequence text) {

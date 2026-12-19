@@ -1,4 +1,8 @@
-import { Check, Heart, Pause, SkipBack, SkipForward, Ban, Bug, CircleDashed, CloudRain, Flower2, Leaf, Orbit, PartyPopper, RefreshCw, Snowflake, Sparkles, Waves } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import {
+  Check, Heart, Pause, SkipBack, SkipForward, Ban, Bug, CircleDashed, CloudRain, Flower2, Leaf, Orbit,
+  PartyPopper, RefreshCw, Snowflake, Sparkles, Waves, Volume2, Trash2,
+} from 'lucide-react';
 import { send } from './music-ui';
 
 const AA_THEMES = [
@@ -25,6 +29,20 @@ const BG_EFFECTS = [
   { key: 'leaves', label: '낙엽', icon: Leaf },
   { key: 'confetti', label: '컨페티', icon: PartyPopper },
 ];
+const QUALITIES = [
+  { key: 'vbr', label: '최고 음질 (VBR)' },
+  { key: '320', label: '320 kbps' },
+  { key: '192', label: '192 kbps' },
+  { key: '128', label: '128 kbps' },
+];
+
+function formatListen(ms) {
+  const minutes = Math.round((ms || 0) / 60000);
+  if (minutes < 1) return '1분 미만';
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return hours > 0 ? `${hours}시간 ${rest}분` : `${rest}분`;
+}
 
 function CarPreview({ state, theme, song }) {
   const art = song && `/car-art/${song.id}.jpg?theme=${theme.key}&fx=${state.bgEffect || 'none'}`;
@@ -46,8 +64,112 @@ function CarPreview({ state, theme, song }) {
   );
 }
 
+function CleanupPanel({ cleanup }) {
+  const [confirmDedupe, setConfirmDedupe] = useState(false);
+  const scanning = Boolean(cleanup.scanning);
+  const scanned = Boolean(cleanup.scanned);
+  const missing = cleanup.missing || [];
+  const untracked = cleanup.untracked || [];
+  const dupGroups = cleanup.duplicateGroups || [];
+  const dupRemove = dupGroups.reduce((sum, group) => sum + (group.remove?.length || 0), 0);
+  const nothing = scanned && missing.length === 0 && untracked.length === 0 && dupGroups.length === 0;
+  return (
+    <section className="panel cleanup-panel" aria-labelledby="cleanup-heading">
+      <h2 id="cleanup-heading" className="section-label">라이브러리 정리</h2>
+      <p className="theme-hint">사라진 파일, 목록에 없는 MP3 파일, 중복 곡을 검사합니다.</p>
+      <button type="button" className="text-button cleanup-scan" disabled={scanning}
+        onClick={() => { setConfirmDedupe(false); send('scanCleanup'); }}>
+        <RefreshCw size={15} aria-hidden="true" /> {scanning ? '검사 중…' : scanned ? '다시 검사' : '라이브러리 검사'}
+      </button>
+      {nothing && <p className="cleanup-ok">정리할 항목이 없습니다.</p>}
+      {missing.length > 0 && (
+        <div className="cleanup-group">
+          <strong>사라진 파일 {missing.length}곡</strong>
+          <ul>{missing.slice(0, 5).map((item) => <li key={item.id}>{item.title}</li>)}</ul>
+          {missing.length > 5 && <small>외 {missing.length - 5}곡</small>}
+          <button type="button" className="text-button" onClick={() => send('cleanupRemoveMissing')}>
+            <Trash2 size={15} aria-hidden="true" /> 목록에서 제거
+          </button>
+        </div>
+      )}
+      {untracked.length > 0 && (
+        <div className="cleanup-group">
+          <strong>목록에 없는 파일 {untracked.length}곡</strong>
+          <ul>{untracked.slice(0, 5).map((item) => <li key={item.uri}>{item.name}</li>)}</ul>
+          {untracked.length > 5 && <small>외 {untracked.length - 5}곡</small>}
+          <button type="button" className="text-button" onClick={() => send('cleanupImportUntracked')}>
+            라이브러리에 추가
+          </button>
+        </div>
+      )}
+      {dupGroups.length > 0 && (
+        <div className="cleanup-group">
+          <strong>중복 곡 {dupRemove}곡 · {dupGroups.length}쌍</strong>
+          <ul>{dupGroups.slice(0, 5).map((group) => (
+            <li key={group.keep.id}>{group.keep.title}{group.keep.artist ? ` · ${group.keep.artist}` : ''}</li>
+          ))}</ul>
+          {dupGroups.length > 5 && <small>외 {dupGroups.length - 5}쌍</small>}
+          {confirmDedupe ? (
+            <div className="cleanup-confirm">
+              <span>중복 파일 {dupRemove}곡을 삭제하고 목록에서 정리할까요?</span>
+              <div className="cleanup-confirm-actions">
+                <button type="button" className="text-button" onClick={() => setConfirmDedupe(false)}>취소</button>
+                <button type="button" className="text-button danger"
+                  onClick={() => { setConfirmDedupe(false); send('cleanupDedupe'); }}>삭제하고 정리</button>
+              </div>
+            </div>
+          ) : (
+            <button type="button" className="text-button" onClick={() => setConfirmDedupe(true)}>
+              <Trash2 size={15} aria-hidden="true" /> 중복 정리
+            </button>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function ReportPanel({ report }) {
+  const months = report && report.months ? report.months : [];
+  return (
+    <section className="panel report-panel" aria-labelledby="report-heading">
+      <h2 id="report-heading" className="section-label">청취 리포트</h2>
+      {months.length === 0 ? (
+        <p className="theme-hint">아직 기록이 없습니다. 음악을 재생하면 월별 재생 시간과 최다 곡·가수가 여기에 쌓입니다.</p>
+      ) : (
+        <div className="report-list">
+          {months.slice(0, 6).map((month) => (
+            <article key={month.month} className="report-month">
+              <header><strong>{month.label}</strong><span>{month.plays}회 · {formatListen(month.totalMs)}</span></header>
+              {month.topSongs?.length > 0 && (
+                <div className="report-block">
+                  <small>최다 재생 곡</small>
+                  <ol>{month.topSongs.map((item, index) => (
+                    <li key={index}><span>{item.title}<em>{item.artist || '가수 미상'}</em></span><b>{item.plays}회</b></li>
+                  ))}</ol>
+                </div>
+              )}
+              {month.topArtists?.length > 0 && (
+                <div className="report-block">
+                  <small>최다 재생 가수</small>
+                  <ol>{month.topArtists.map((item, index) => (
+                    <li key={index}><span>{item.name}</span><b>{item.plays}회</b></li>
+                  ))}</ol>
+                </div>
+              )}
+            </article>
+          ))}
+        </div>
+      )}
+      <p className="theme-hint">이 버전 이후 재생한 기록부터 집계됩니다.</p>
+    </section>
+  );
+}
+
 export function SettingsScreen({ state, song }) {
+  useEffect(() => { send('loadReport'); }, []);
   const selected = AA_THEMES.find(theme => theme.key === state.aaTheme) || AA_THEMES[0];
+  const cleanup = state.cleanup && typeof state.cleanup === 'object' ? state.cleanup : {};
   return (
     <section aria-label="설정">
       <section className="panel theme-panel" aria-labelledby="theme-heading">
@@ -83,6 +205,35 @@ export function SettingsScreen({ state, song }) {
           })}
         </div>
       </section>
+
+      <section className="panel download-settings-panel" aria-labelledby="download-settings-heading">
+        <h2 id="download-settings-heading" className="section-label">다운로드 설정</h2>
+        <h3 className="theme-sub">음질</h3>
+        <p className="theme-hint">새로 내려받는 곡부터 적용됩니다. 용량을 줄이면 다운로드가 빨라집니다.</p>
+        <div className="effect-chips">
+          {QUALITIES.map((quality) => (
+            <button key={quality.key} type="button"
+              className={`effect-chip ${state.downloadQuality === quality.key ? 'selected' : ''}`}
+              aria-pressed={state.downloadQuality === quality.key}
+              onClick={() => send('setDownloadQuality', { value: quality.key })}>
+              {quality.label}
+            </button>
+          ))}
+        </div>
+        <h3 className="theme-sub">음량 정규화</h3>
+        <p className="theme-hint">곡마다 다른 음량을 비슷하게 맞춰 차량에서 곡이 바뀔 때 볼륨 차이를 줄입니다. 새로 받는 곡에 적용됩니다.</p>
+        <div className="effect-chips">
+          <button type="button"
+            className={`effect-chip ${state.normalizeVolume ? 'selected' : ''}`}
+            aria-pressed={Boolean(state.normalizeVolume)}
+            onClick={() => send('setNormalizeVolume', { value: !state.normalizeVolume })}>
+            <Volume2 size={14} aria-hidden="true" /> {state.normalizeVolume ? '켜짐' : '꺼짐'}
+          </button>
+        </div>
+      </section>
+
+      <CleanupPanel cleanup={cleanup} />
+      <ReportPanel report={state.report} />
 
       <section className="panel version-panel" aria-labelledby="version-heading">
         <h2 id="version-heading" className="section-label">앱 정보</h2>

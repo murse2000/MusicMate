@@ -452,6 +452,13 @@ public final class MainActivity extends Activity {
                         case "clearQueue" -> session.clearQueue();
                         case "setAaTheme" -> session.setAaTheme(data.optString("theme"));
                         case "setBgEffect" -> session.setBgEffect(data.optString("effect"));
+                        case "setDownloadQuality" -> session.setDownloadQuality(data.optString("value"));
+                        case "setNormalizeVolume" -> session.setNormalizeVolume(data.optBoolean("value", true));
+                        case "scanCleanup" -> session.scanCleanup();
+                        case "cleanupRemoveMissing" -> session.cleanupRemoveMissing();
+                        case "cleanupImportUntracked" -> session.cleanupImportUntracked();
+                        case "cleanupDedupe" -> session.cleanupDedupe();
+                        case "loadReport" -> session.loadReport();
                         case "checkUpdate" -> UpdateManager.checkNow(MainActivity.this);
                         case "exitApp" -> finish();
                         case "cancel" -> session.cancel();

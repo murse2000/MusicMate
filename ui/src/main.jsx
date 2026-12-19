@@ -24,7 +24,10 @@ const MemoDownloadScreen = memo(DownloadScreen, (prev, next) =>
 
 const MemoSettingsScreen = memo(SettingsScreen, (prev, next) =>
   prev.song?.id === next.song?.id && prev.state.aaTheme === next.state.aaTheme
-  && prev.state.bgEffect === next.state.bgEffect && prev.state.appVersion === next.state.appVersion);
+  && prev.state.bgEffect === next.state.bgEffect && prev.state.appVersion === next.state.appVersion
+  && prev.state.downloadQuality === next.state.downloadQuality
+  && prev.state.normalizeVolume === next.state.normalizeVolume
+  && prev.state.cleanup === next.state.cleanup && prev.state.report === next.state.report);
 
 function App() {
   const [tab, setTab] = useState('home');

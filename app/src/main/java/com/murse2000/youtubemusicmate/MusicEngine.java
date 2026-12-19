@@ -31,6 +31,8 @@ import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.Arrays;
@@ -317,9 +319,31 @@ final class MusicEngine {
         File packages = new File(context.getNoBackupFilesDir(), "youtubedl-android/packages");
         File ffmpegLibs = new File(packages, "ffmpeg/usr/lib");
         File pythonLibs = new File(packages, "python/usr/lib");
-        ProcessBuilder builder = new ProcessBuilder(ffmpeg.getAbsolutePath(), "-nostdin", "-hide_banner", "-loglevel", "error",
-                "-i", source.getAbsolutePath(), "-map", "0:a:0", "-vn", "-map_metadata", "-1", "-codec:a", "libmp3lame",
-                "-q:a", "0", "-id3v2_version", "0", "-write_id3v1", "0", "-progress", "pipe:1", mp3.getAbsolutePath());
+        SharedPreferences prefs = context.getSharedPreferences("music", Context.MODE_PRIVATE);
+        String quality = prefs.getString("downloadQuality", "vbr");
+        boolean normalize = prefs.getBoolean("normalizeVolume", true);
+        if (!"vbr".equals(quality) && !"320".equals(quality) && !"192".equals(quality) && !"128".equals(quality)) {
+            quality = "vbr";
+        }
+        List<String> command = new ArrayList<>(Arrays.asList(ffmpeg.getAbsolutePath(),
+                "-nostdin", "-hide_banner", "-loglevel", "error",
+                "-i", source.getAbsolutePath(), "-map", "0:a:0", "-vn", "-map_metadata", "-1", "-codec:a", "libmp3lame"));
+        if ("vbr".equals(quality)) {
+            command.add("-q:a");
+            command.add("0");
+        } else {
+            command.add("-b:a");
+            command.add(quality + "k");
+        }
+        if (normalize) {
+            // 곡마다 다른 음량을 -14 LUFS로 맞춰 차량에서 곡 전환 시 볼륨 차이를 줄인다.
+            command.add("-af");
+            command.add("loudnorm=I=-14:TP=-1.5:LRA=11");
+            command.add("-ar");
+            command.add("44100");
+        }
+        command.addAll(Arrays.asList("-id3v2_version", "0", "-write_id3v1", "0", "-progress", "pipe:1", mp3.getAbsolutePath()));
+        ProcessBuilder builder = new ProcessBuilder(command);
         builder.environment().put("LD_LIBRARY_PATH", ffmpegLibs.getAbsolutePath() + ":" + pythonLibs.getAbsolutePath());
         Process process = builder.redirectErrorStream(true).start();
         Thread reader = new Thread(() -> conversionProgress(process, duration, progress), "FFmpeg progress");
@@ -536,6 +560,9 @@ final class MusicEngine {
 
     boolean deleteFile(Uri uri) {
         try {
+            if ("file".equals(uri.getScheme()) && uri.getPath() != null) {
+                return new File(uri.getPath()).delete();
+            }
             String authority = uri.getAuthority() == null ? "" : uri.getAuthority();
             if (authority.contains("media")) {
                 return context.getContentResolver().delete(uri, null, null) > 0;
