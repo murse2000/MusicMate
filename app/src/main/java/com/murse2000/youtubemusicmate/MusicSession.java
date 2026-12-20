@@ -61,6 +61,9 @@ final class MusicSession {
     private volatile int reencodeApplied;
     private volatile int reencodeFailed;
     private volatile Thread reencodeThread;
+    private volatile JSONObject storage = new JSONObject();
+    private volatile java.util.List<String> storageShrinkIds = java.util.Collections.emptyList();
+    private volatile boolean storageScanning;
 
     private MusicSession(Context context) {
         this.context = context;
@@ -118,6 +121,8 @@ final class MusicSession {
                             .put("total", reencodeTotal).put("applied", reencodeApplied)
                             .put("failed", reencodeFailed))
                     .put("cleanup", cleanup)
+                    .put("storage", storage)
+                    .put("sleepTimer", PlaybackService.sleepInfo())
                     .put("report", report == null ? JSONObject.NULL : report)
                     .put("appVersion", BuildConfig.VERSION_NAME)
                     .put("lyricsSearching", lyricsSearching)
@@ -238,7 +243,10 @@ final class MusicSession {
 
     // 기존 라이브러리 곡을 현재 음질·음량 정규화 설정으로 다시 변환한다.
     void reencodeLibrary() {
-        if (reencodeRunning) return;
+        if (reencodeRunning) {
+            toast("이미 변환이 진행 중입니다.");
+            return;
+        }
         final String signature = currentEncodeSignature();
         final AudioLibrary library = AudioLibrary.get(context);
         java.util.List<AudioLibrary.Song> targets = new java.util.ArrayList<>();
@@ -249,6 +257,30 @@ final class MusicSession {
             toast("모든 곡에 현재 음질·음량 설정이 이미 적용되어 있습니다.");
             return;
         }
+        startReencode(targets, signature, null, false);
+    }
+
+    void reencodeSelected(java.util.List<String> ids) {
+        if (reencodeRunning) {
+            toast("이미 변환이 진행 중입니다.");
+            return;
+        }
+        AudioLibrary library = AudioLibrary.get(context);
+        java.util.List<AudioLibrary.Song> targets = new java.util.ArrayList<>();
+        for (String id : ids) {
+            AudioLibrary.Song song = library.find(id);
+            if (song != null) targets.add(song);
+        }
+        if (targets.isEmpty()) {
+            toast("변환할 곡이 없습니다.");
+            return;
+        }
+        startReencode(targets, currentEncodeSignature(), null, false);
+    }
+
+    private void startReencode(java.util.List<AudioLibrary.Song> targets, final String signature,
+                               final String qualityOverride, final boolean rescanStorage) {
+        final AudioLibrary library = AudioLibrary.get(context);
         reencodeRunning = true;
         reencodeCancel = false;
         reencodeDone = 0;
@@ -277,7 +309,9 @@ final class MusicSession {
                                 song.title(), song.artist(), song.album(),
                                 (int) Math.max(0, song.duration() / 1000),
                                 cover.length == 0 ? null : cover, "");
-                        MusicEngine.Saved saved = engine.reencode(song.uri(), track, lyrics, (percent, stage) -> { });
+                        MusicEngine.Saved saved = qualityOverride == null
+                                ? engine.reencode(song.uri(), track, lyrics, (percent, stage) -> { })
+                                : engine.reencode(song.uri(), track, lyrics, (percent, stage) -> { }, qualityOverride);
                         library.updateTags(song.id(), song.title(), song.artist(), song.album(),
                                 saved.uri(), song.lyrics(), song.synced());
                         library.markConverted(song.id(), signature);
@@ -303,6 +337,7 @@ final class MusicSession {
                             + (failed > 0 ? ", " + failed + "곡 실패" : "")
                             + (skipped > 0 ? ", 재생 중 " + skipped + "곡 건너뜀" : "");
             toast(summary);
+            if (!reencodeCancel && (rescanStorage || storage.optBoolean("scanned"))) scanStorage();
         }, "musicmate-reencode-library");
         reencodeThread = thread;
         thread.start();
@@ -312,6 +347,169 @@ final class MusicSession {
         reencodeCancel = true;
         Thread thread = reencodeThread;
         if (thread != null) thread.interrupt();
+    }
+
+    void setSleepTimer(int minutes) {
+        if (minutes > 0) {
+            if (!PlaybackService.setSleepTimer(minutes)) {
+                toast("음악을 재생한 뒤 취침 타이머를 설정할 수 있습니다.");
+                return;
+            }
+        } else {
+            PlaybackService.cancelSleepTimer();
+        }
+        refresh();
+    }
+
+    void scanStorage() {
+        if (storageScanning) return;
+        storageScanning = true;
+        try {
+            storage = new JSONObject().put("scanned", false).put("scanning", true);
+        } catch (JSONException e) {
+            storageScanning = false;
+            throw new IllegalStateException(e);
+        }
+        main.post(this::refresh);
+        Thread thread = new Thread(() -> {
+            try {
+                JSONObject result = StorageScanner.scan(context, AudioLibrary.get(context));
+                java.util.List<String> shrink = new java.util.ArrayList<>();
+                org.json.JSONArray ids = result.optJSONArray("highIds");
+                if (ids != null) {
+                    for (int i = 0; i < ids.length(); i++) {
+                        String id = ids.optString(i);
+                        if (!id.isEmpty()) shrink.add(id);
+                    }
+                }
+                result.remove("highIds");
+                storageShrinkIds = shrink;
+                storage = result;
+            } catch (RuntimeException e) {
+                Log.w("YoutubeMusicMate", "Storage scan failed", e);
+                try {
+                    storage = new JSONObject().put("scanned", false).put("scanning", false).put("failed", true);
+                } catch (JSONException ignored) { }
+            } finally {
+                storageScanning = false;
+            }
+            main.post(this::refresh);
+        }, "musicmate-storage-scan");
+        thread.start();
+    }
+
+    void shrinkHighBitrate() {
+        if (reencodeRunning) {
+            toast("이미 변환이 진행 중입니다.");
+            return;
+        }
+        AudioLibrary library = AudioLibrary.get(context);
+        java.util.List<AudioLibrary.Song> targets = new java.util.ArrayList<>();
+        for (String id : storageShrinkIds) {
+            AudioLibrary.Song song = library.find(id);
+            if (song != null) targets.add(song);
+        }
+        if (targets.isEmpty()) {
+            toast("변환할 고비트레이트 곡이 없습니다.");
+            scanStorage();
+            return;
+        }
+        boolean normalize = preferences.getBoolean("normalizeVolume", true);
+        // 용량 줄이기는 전역 다운로드 음질 설정을 바꾸지 않는다. 현재 설정 서명으로 기록해
+        // 방금 줄인 곡이 곧바로 '기존 곡 일괄 변환' 대상으로 다시 잡히지 않게 한다.
+        startReencode(targets, currentEncodeSignature(), "128", true);
+    }
+
+    void setFavoritesBatch(JSONObject data) {
+        java.util.List<String> ids = idList(data.optJSONArray("ids"));
+        boolean favorite = data.optBoolean("favorite", true);
+        int changed = AudioLibrary.get(context).setFavorites(ids, favorite);
+        toast(favorite ? changed + "곡을 즐겨찾기에 추가했습니다." : changed + "곡을 즐겨찾기에서 해제했습니다.");
+    }
+
+    void addToPlaylistBatch(JSONObject data) {
+        int added = AudioLibrary.get(context).addToPlaylistAll(data.optString("playlistId"),
+                idList(data.optJSONArray("ids")));
+        toast(added == 0 ? "이미 모두 이 플레이리스트에 있습니다." : added + "곡을 플레이리스트에 추가했습니다.");
+    }
+
+    void reencodeBatch(JSONObject data) {
+        reencodeSelected(idList(data.optJSONArray("ids")));
+    }
+
+    void deleteSongsBatch(JSONObject data) {
+        final java.util.List<String> ids = idList(data.optJSONArray("ids"));
+        if (ids.isEmpty()) return;
+        Thread thread = new Thread(() -> {
+            AudioLibrary library = AudioLibrary.get(context);
+            int deleted = 0;
+            int skipped = 0;
+            for (String id : ids) {
+                AudioLibrary.Song song = library.find(id);
+                if (song == null) continue;
+                if (id.equals(PlaybackService.currentSongId())) {
+                    skipped++;
+                    continue;
+                }
+                if (engine.deleteFile(song.uri())) {
+                    library.remove(id);
+                    deleted++;
+                }
+            }
+            toast(deleted + "곡을 삭제했습니다." + (skipped > 0 ? " (재생 중 " + skipped + "곡 제외)" : ""));
+        }, "musicmate-batch-delete");
+        thread.start();
+    }
+
+    void updateTagsBatch(JSONObject data) {
+        final java.util.List<String> ids = idList(data.optJSONArray("ids"));
+        final String artist = data.optString("artist", "").trim();
+        final String album = data.optString("album", "").trim();
+        if (ids.isEmpty() || (artist.isEmpty() && album.isEmpty())) {
+            toast("변경할 가수나 앨범을 입력하세요.");
+            return;
+        }
+        Thread thread = new Thread(() -> {
+            AudioLibrary library = AudioLibrary.get(context);
+            int applied = 0;
+            int failed = 0;
+            int skipped = 0;
+            for (String id : ids) {
+                AudioLibrary.Song song = library.find(id);
+                if (song == null) continue;
+                if (id.equals(PlaybackService.currentSongId())) {
+                    skipped++;
+                    continue;
+                }
+                try {
+                    String newArtist = artist.isEmpty() ? song.artist() : artist;
+                    String newAlbum = album.isEmpty() ? song.album() : album;
+                    MusicEngine.Track edited = new MusicEngine.Track(song.uri().toString(), song.title(),
+                            newArtist, newAlbum, (int) (song.duration() / 1000), null, "");
+                    Uri newUri = engine.retag(song.uri(), edited);
+                    library.updateTags(song.id(), song.title(), newArtist, newAlbum, newUri,
+                            song.lyrics(), song.synced());
+                    applied++;
+                } catch (Exception e) {
+                    failed++;
+                    Log.w("YoutubeMusicMate", "Batch retag failed", e);
+                }
+            }
+            toast(applied + "곡의 태그를 수정했습니다." + (failed > 0 ? ", " + failed + "곡 실패" : "")
+                    + (skipped > 0 ? ", 재생 중 " + skipped + "곡 제외" : ""));
+        }, "musicmate-batch-tags");
+        thread.start();
+    }
+
+    private static java.util.List<String> idList(org.json.JSONArray array) {
+        java.util.List<String> ids = new java.util.ArrayList<>();
+        if (array != null) {
+            for (int i = 0; i < array.length(); i++) {
+                String id = array.optString(i);
+                if (!id.isEmpty() && !ids.contains(id)) ids.add(id);
+            }
+        }
+        return ids;
     }
 
     void scanCleanup() {

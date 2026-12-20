@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
-  Check, Heart, Pause, SkipBack, SkipForward, Ban, Bug, CircleDashed, CloudRain, Flower2, Leaf, Orbit,
-  PartyPopper, RefreshCw, Snowflake, Sparkles, Waves, Volume2, Trash2,
+  Ban, Bug, Check, CircleDashed, Clock, CloudRain, Flower2, HardDrive, Heart, Leaf, Moon, Orbit,
+  PartyPopper, Pause, RefreshCw, SkipBack, SkipForward, Snowflake, Sparkles, Trash2, Volume2, Waves,
 } from 'lucide-react';
 import { send } from './music-ui';
 
@@ -166,10 +166,158 @@ function ReportPanel({ report }) {
   );
 }
 
+const SLEEP_OPTIONS = [10, 20, 30, 60];
+
+function formatBytes(bytes) {
+  const value = Number(bytes) || 0;
+  if (value <= 0) return '0 MB';
+  if (value >= 1024 * 1024 * 1024) return `${(value / (1024 * 1024 * 1024)).toFixed(value >= 10 * 1024 * 1024 * 1024 ? 0 : 1)} GB`;
+  if (value >= 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(value >= 100 * 1024 * 1024 ? 0 : 1)} MB`;
+  return `${Math.max(1, Math.round(value / 1024))} KB`;
+}
+
+function formatCountdown(ms) {
+  const total = Math.max(0, Math.ceil(ms / 1000));
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+}
+
+function SleepTimerPanel({ sleepTimer }) {
+  const sleep = sleepTimer && typeof sleepTimer === 'object' ? sleepTimer : {};
+  const endsAt = Number(sleep.endsAt) || 0;
+  const active = Boolean(sleep.active) && endsAt > 0;
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) return undefined;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [active, endsAt]);
+  const remaining = active ? Math.max(0, endsAt - now) : 0;
+  return (
+    <section className="panel sleep-panel" aria-labelledby="sleep-heading">
+      <h2 id="sleep-heading" className="section-label"><Moon size={15} aria-hidden="true" /> 취침 타이머</h2>
+      <p className="theme-hint">설정한 시간이 지나면 마지막 15초 동안 볼륨을 서서히 줄이고 재생을 멈춥니다.</p>
+      {active && (
+        <div className="sleep-status" role="timer" aria-live="off">
+          <Clock size={16} aria-hidden="true" />
+          <strong>{formatCountdown(remaining)}</strong>
+          <span>뒤 재생 정지</span>
+        </div>
+      )}
+      <div className="effect-chips">
+        {SLEEP_OPTIONS.map((minutes) => {
+          const selected = active && sleep.minutes === minutes;
+          return (
+            <button key={minutes} type="button" className={`effect-chip ${selected ? 'selected' : ''}`}
+              aria-pressed={selected} onClick={() => send('setSleepTimer', { minutes })}>
+              {minutes}분
+            </button>
+          );
+        })}
+        {active && <button type="button" className="effect-chip danger-chip"
+          onClick={() => send('setSleepTimer', { minutes: 0 })}>타이머 끄기</button>}
+      </div>
+    </section>
+  );
+}
+
+function StoragePanel({ storage, scanning, busy }) {
+  const data = storage && typeof storage === 'object' ? storage : {};
+  const scanned = Boolean(data.scanned);
+  const working = Boolean(scanning);
+  const [confirmShrink, setConfirmShrink] = useState(false);
+  useEffect(() => { if (working) setConfirmShrink(false); }, [working]);
+  const buckets = Array.isArray(data.buckets) ? data.buckets : [];
+  const large = Array.isArray(data.large) ? data.large : [];
+  const totalBytes = data.totalBytes || 0;
+  const highCount = data.highCount || 0;
+  const highBytes = data.highBytes || 0;
+  return (
+    <section className="panel storage-panel" aria-labelledby="storage-heading">
+      <h2 id="storage-heading" className="section-label">저장공간 관리</h2>
+      <p className="theme-hint">곡 파일의 용량과 추정 음질 분포를 분석하고, 고비트레이트 곡을 128 kbps로 줄일 수 있습니다.</p>
+      <button type="button" className="text-button cleanup-scan" disabled={working}
+        onClick={() => { setConfirmShrink(false); send('scanStorage'); }}>
+        <RefreshCw size={15} aria-hidden="true" /> {working ? '분석 중…' : scanned ? '다시 분석' : '저장공간 분석'}
+      </button>
+      {working && <p className="theme-hint storage-scanning">곡 파일의 용량을 계산하는 중…</p>}
+      {scanned && (
+        <>
+          <div className="storage-summary">
+            <span>전체</span>
+            <strong>{data.totalSongs || 0}곡 · {formatBytes(totalBytes)}</strong>
+          </div>
+          {buckets.length > 0 && (
+            <ul className="storage-buckets" aria-label="추정 음질별 분포">
+              {buckets.map((bucket) => {
+                const ratio = totalBytes > 0 ? Math.max(0, Math.min(100, (bucket.bytes / totalBytes) * 100)) : 0;
+                return (
+                  <li key={bucket.name}>
+                    <div className="storage-bucket-head">
+                      <span>{bucket.name}</span>
+                      <small>{bucket.count}곡 · {formatBytes(bucket.bytes)}</small>
+                    </div>
+                    <div className="storage-bar" aria-hidden="true"><span style={{ width: `${ratio}%` }} /></div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          <div className="storage-shrink">
+            {highCount > 0 ? (
+              <>
+                <p className="theme-hint">160 kbps 이상으로 추정되는 곡 {highCount}곡 · {formatBytes(highBytes)}. 128 kbps로 다시 변환하면 용량을 줄일 수 있으며, 재생 중인 곡은 건너뜁니다. 다운로드 음질 설정은 그대로 유지됩니다.</p>
+                {confirmShrink ? (
+                  <div className="cleanup-confirm">
+                    <span>{highCount}곡을 128 kbps로 다시 변환할까요? 원본은 되돌릴 수 없습니다.</span>
+                    <div className="cleanup-confirm-actions">
+                      <button type="button" className="text-button" onClick={() => setConfirmShrink(false)}>취소</button>
+                      <button type="button" className="text-button danger" disabled={busy}
+                        onClick={() => { setConfirmShrink(false); send('shrinkHighBitrate'); }}>128k로 변환</button>
+                    </div>
+                  </div>
+                ) : (
+                  <button type="button" className="text-button" disabled={busy}
+                    onClick={() => setConfirmShrink(true)}>
+                    <HardDrive size={15} aria-hidden="true" /> 고비트레이트 {highCount}곡 128k로 줄이기
+                  </button>
+                )}
+              </>
+            ) : <p className="theme-hint">128k로 줄일 만한 고비트레이트 곡이 없습니다.</p>}
+            {busy && <p className="theme-hint">다른 곡 변환이 진행 중입니다. 끝난 뒤 다시 시도하세요.</p>}
+          </div>
+          {large.length > 0 && (
+            <div className="storage-large">
+              <h3 className="theme-sub">용량 큰 곡</h3>
+              <ol>
+                {large.map((item) => (
+                  <li key={item.id}>
+                    <span>{item.title}{item.artist ? <em>{item.artist}</em> : null}</span>
+                    <b>{formatBytes(item.bytes)}{item.kbps > 0 ? ` · ${item.kbps}k` : ''}</b>
+                  </li>
+                ))}
+              </ol>
+            </div>
+          )}
+        </>
+      )}
+      {!scanned && !working && data.failed && (
+        <p className="theme-hint">저장공간을 분석하지 못했습니다. 다시 시도해 주세요.</p>
+      )}
+    </section>
+  );
+}
+
 export function SettingsScreen({ state, song }) {
   useEffect(() => { send('loadReport'); }, []);
+  useEffect(() => {
+    if (!state.storage?.scanned && !state.storage?.scanning) send('scanStorage');
+  }, []);
   const selected = AA_THEMES.find(theme => theme.key === state.aaTheme) || AA_THEMES[0];
   const cleanup = state.cleanup && typeof state.cleanup === 'object' ? state.cleanup : {};
+  const storage = state.storage && typeof state.storage === 'object' ? state.storage : {};
   const reencode = state.reencode && typeof state.reencode === 'object' ? state.reencode : {};
   const outdated = state.reencodeOutdated || 0;
   const lastBackup = state.lastBackupAt > 0 ? new Date(state.lastBackupAt).toLocaleString('ko-KR') : '아직 없음';
@@ -208,6 +356,8 @@ export function SettingsScreen({ state, song }) {
           })}
         </div>
       </section>
+
+      <SleepTimerPanel sleepTimer={state.sleepTimer} />
 
       <section className="panel download-settings-panel" aria-labelledby="download-settings-heading">
         <h2 id="download-settings-heading" className="section-label">다운로드 설정</h2>
@@ -251,6 +401,8 @@ export function SettingsScreen({ state, song }) {
         )}
         {!reencode.running && outdated === 0 && <p className="theme-hint">모든 곡에 현재 설정이 적용되어 있습니다.</p>}
       </section>
+
+      <StoragePanel storage={storage} scanning={Boolean(storage.scanning)} busy={Boolean(reencode.running)} />
 
       <section className="panel backup-panel" aria-labelledby="backup-heading">
         <h2 id="backup-heading" className="section-label">자동 백업</h2>

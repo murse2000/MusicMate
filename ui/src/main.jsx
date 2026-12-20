@@ -30,6 +30,10 @@ const MemoSettingsScreen = memo(SettingsScreen, (prev, next) =>
   && prev.state.cleanup === next.state.cleanup && prev.state.report === next.state.report
   && prev.state.autoBackup === next.state.autoBackup && prev.state.lastBackupAt === next.state.lastBackupAt
   && prev.state.reencodeOutdated === next.state.reencodeOutdated
+  && prev.state.storage === next.state.storage
+  && prev.state.sleepTimer?.active === next.state.sleepTimer?.active
+  && prev.state.sleepTimer?.minutes === next.state.sleepTimer?.minutes
+  && prev.state.sleepTimer?.endsAt === next.state.sleepTimer?.endsAt
   && prev.state.reencode?.running === next.state.reencode?.running
   && prev.state.reencode?.done === next.state.reencode?.done
   && prev.state.reencode?.total === next.state.reencode?.total);

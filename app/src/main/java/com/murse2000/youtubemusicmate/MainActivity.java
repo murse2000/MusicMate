@@ -465,6 +465,14 @@ public final class MainActivity extends Activity {
                         case "backupNow" -> session.backupNow();
                         case "reencodeLibrary" -> session.reencodeLibrary();
                         case "cancelReencode" -> session.cancelReencode();
+                        case "reencodeBatch" -> session.reencodeBatch(data);
+                        case "setSleepTimer" -> session.setSleepTimer(data.optInt("minutes", 0));
+                        case "scanStorage" -> session.scanStorage();
+                        case "shrinkHighBitrate" -> session.shrinkHighBitrate();
+                        case "setFavoritesBatch" -> session.setFavoritesBatch(data);
+                        case "addToPlaylistBatch" -> session.addToPlaylistBatch(data);
+                        case "deleteSongsBatch" -> session.deleteSongsBatch(data);
+                        case "updateTagsBatch" -> session.updateTagsBatch(data);
                         case "scanCleanup" -> session.scanCleanup();
                         case "cleanupRemoveMissing" -> session.cleanupRemoveMissing();
                         case "cleanupImportUntracked" -> session.cleanupImportUntracked();

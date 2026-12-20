@@ -316,12 +316,16 @@ final class MusicEngine {
     }
 
     private void convert(File source, File mp3, int duration, Progress progress) throws Exception {
+        convert(source, mp3, duration, progress, null);
+    }
+
+    private void convert(File source, File mp3, int duration, Progress progress, String qualityOverride) throws Exception {
         File ffmpeg = new File(context.getApplicationInfo().nativeLibraryDir, "libffmpeg.so");
         File packages = new File(context.getNoBackupFilesDir(), "youtubedl-android/packages");
         File ffmpegLibs = new File(packages, "ffmpeg/usr/lib");
         File pythonLibs = new File(packages, "python/usr/lib");
         SharedPreferences prefs = context.getSharedPreferences("music", Context.MODE_PRIVATE);
-        String quality = prefs.getString("downloadQuality", "vbr");
+        String quality = qualityOverride != null ? qualityOverride : prefs.getString("downloadQuality", "vbr");
         boolean normalize = prefs.getBoolean("normalizeVolume", true);
         if (!"vbr".equals(quality) && !"320".equals(quality) && !"192".equals(quality) && !"128".equals(quality)) {
             quality = "vbr";
@@ -561,6 +565,10 @@ final class MusicEngine {
 
     // 이미 받아 둔 MP3를 현재 음질·음량 정규화 설정으로 다시 변환해 같은 자리에 교체한다.
     Saved reencode(Uri sourceUri, Track track, String lyricsText, Progress progress) throws Exception {
+        return reencode(sourceUri, track, lyricsText, progress, null);
+    }
+
+    Saved reencode(Uri sourceUri, Track track, String lyricsText, Progress progress, String qualityOverride) throws Exception {
         initialize();
         checkCancellation();
         File work = Files.createTempDirectory(context.getCacheDir().toPath(), "musicmate-reencode-").toFile();
@@ -579,7 +587,7 @@ final class MusicEngine {
             }
             checkCancellation();
             File converted = new File(work, "converted.mp3");
-            convert(input, converted, track.duration(), progress);
+            convert(input, converted, track.duration(), progress, qualityOverride);
             checkCancellation();
             progress.report(94, "파일을 저장하는 중…");
             return republish(converted, sourceUri, track, lyricsText == null ? "" : lyricsText);

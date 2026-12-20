@@ -1,17 +1,33 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowDown, ArrowLeft, ArrowUp, AudioLines, ChevronRight, Disc3, Heart, ListMusic,
-  Music2, Pencil, Play, Plus, Search, Trash2, UserRound, X,
+  ArrowDown, ArrowLeft, ArrowUp, AudioLines, Check, ChevronRight, Disc3, Heart, ListMusic,
+  Music2, Pencil, Play, Plus, Search, Sparkles, Trash2, UserRound, X,
 } from 'lucide-react';
 import { Cover, durationText, send } from './music-ui';
 import { GlassButton } from './vendor/liquid-glass/glass-button';
 
 const filters = [
-  ['all', '전체 곡'], ['playlists', '플레이리스트'], ['favorites', '즐겨찾기'], ['recent', '최근 재생'], ['frequent', '자주 듣는 곡'], ['artist', '가수'], ['album', '앨범'],
+  ['all', '전체 곡'], ['playlists', '플레이리스트'], ['smart', '스마트'], ['favorites', '즐겨찾기'], ['recent', '최근 재생'], ['frequent', '자주 듣는 곡'], ['artist', '가수'], ['album', '앨범'],
 ];
 const SORTS = [
   ['default', '기본순'], ['title', '제목순'], ['artist', '가수순'], ['added', '최근 추가순'], ['played', '최근 재생순'],
 ];
+const SMART_LISTS = [
+  ['no_lyrics', '가사 없는 곡'],
+  ['needs_encode', '음질·음량 설정이 다른 곡'],
+  ['recent_added', '최근 7일 추가'],
+  ['never_played', '한 번도 안 들은 곡'],
+  ['played_10plus', '10회 이상 재생'],
+];
+
+function matchesSmart(song, rule) {
+  if (rule === 'no_lyrics') return !song.lyrics && !song.synced;
+  if (rule === 'needs_encode') return Boolean(song.needsEncode);
+  if (rule === 'recent_added') return (song.addedAt || 0) >= Date.now() - 7 * 24 * 60 * 60 * 1000;
+  if (rule === 'never_played') return !song.playCount && !song.lastPlayedAt;
+  if (rule === 'played_10plus') return (song.playCount || 0) >= 10;
+  return true;
+}
 const titleCollator = new Intl.Collator('ko', { numeric: true, sensitivity: 'base' });
 
 function sortSongs(list, mode) {
@@ -39,6 +55,10 @@ function LibraryView({ library, playback, savedPlaylist, lyricsCandidates, lyric
   const [actionSong, setActionSong] = useState(null);
   const [tagEdit, setTagEdit] = useState(null);
   const [deleteSong, setDeleteSong] = useState(null);
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState(new Set());
+  const [batchPanel, setBatchPanel] = useState('');
+  const [batchTags, setBatchTags] = useState({ artist: '', album: '' });
   const { songs, playlists, favorites } = library;
   const songMap = useMemo(() => new Map(songs.map((song) => [song.id, song])), [songs]);
   const list = detail?.type === 'playlist' ? playlists.find((entry) => entry.id === detail.id) : null;
@@ -54,25 +74,59 @@ function LibraryView({ library, playback, savedPlaylist, lyricsCandidates, lyric
     setDetail({ type: 'playlist', id: savedPlaylist.id });
   }, [savedPlaylist]);
 
+  function exitSelecting() {
+    setSelecting(false);
+    setSelected(new Set());
+    setBatchPanel('');
+  }
+
+  function toggleSelecting() {
+    setSelecting(!selecting);
+    setSelected(new Set());
+    setBatchPanel('');
+  }
+
+  function toggleSelected(id) {
+    setSelected((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
   function selectCategory(next) {
+    exitSelecting();
     setDetail(null);
     setQuery('');
     setCategory(next);
   }
 
   function selectDetail(type, id) {
+    exitSelecting();
     setQuery('');
     setDetail({ type, id });
   }
 
   function newPlaylist() { setEditing({ id: '', name: '', tracks: [] }); }
 
+  useEffect(() => {
+    if (!selecting) return;
+    setSelected((current) => {
+      const live = new Set(songs.map((song) => song.id));
+      const next = new Set([...current].filter((id) => live.has(id)));
+      return next.size === current.size ? current : next;
+    });
+  }, [songs, selecting]);
+
   if (editing) return <PlaylistEditor value={editing} setValue={setEditing} songs={songs} songMap={songMap}
     onCancel={() => setEditing(null)} />;
 
   const grouped = !activeDetail && (category === 'artist' || category === 'album');
   const groupedPlaylists = !activeDetail && category === 'playlists';
+  const smartGroups = !activeDetail && category === 'smart';
   const scopedTracks = list ? list.tracks.map((id) => songMap.get(id)).filter(Boolean)
+    : activeDetail && detail.type === 'smart' ? songs.filter((song) => matchesSmart(song, detail.id))
     : activeDetail ? songs.filter((song) => song[detail.type] === detail.id)
     : category === 'favorites' ? favorites.map((id) => songMap.get(id)).filter(Boolean)
     : category === 'recent' ? songs.filter((song) => song.lastPlayedAt > 0)
@@ -83,14 +137,25 @@ function LibraryView({ library, playback, savedPlaylist, lyricsCandidates, lyric
   const sortedTracks = sortSongs(scopedTracks, sort);
   const visible = sortedTracks.filter((song) => matchesSong(song, term));
   const scope = list ? `playlist:${list.id}` : activeDetail ? `${detail.type}:${detail.id}` : category;
-  const title = list?.name ?? (activeDetail ? detail.id || unknown(detail.type) : '재생목록');
-  const showSort = !grouped && !groupedPlaylists && songs.length > 1;
+  const smartTitle = activeDetail && detail.type === 'smart'
+    ? (SMART_LISTS.find(([key]) => key === detail.id)?.[1] || detail.id) : '';
+  const title = list?.name ?? (activeDetail ? smartTitle || detail.id || unknown(detail.type) : '재생목록');
+  const showSort = !grouped && !groupedPlaylists && !smartGroups && songs.length > 1;
+  const canSelect = !grouped && !groupedPlaylists && !smartGroups && scopedTracks.length > 0;
+  const selectedIds = [...selected];
+  const visibleSelectedAll = visible.length > 0 && visible.every((song) => selected.has(song.id));
+  const allFavorite = selected.size > 0 && selectedIds.every((id) => favoritesSet.has(id));
 
   function play(id) { send('playTrack', { id, scope }); }
 
+  function batchFavorite() {
+    send('setFavoritesBatch', { ids: selectedIds, favorite: !allFavorite });
+    exitSelecting();
+  }
+
   return (
     <section className="playlist-page library-page" aria-labelledby="playlist-title">
-      {activeDetail && <button type="button" className="library-back" onClick={() => { setDetail(null); setQuery(''); }}>
+      {activeDetail && <button type="button" className="library-back" onClick={() => { exitSelecting(); setDetail(null); setQuery(''); }}>
         <ArrowLeft size={19} aria-hidden="true" /> 재생목록
       </button>}
       <div className="playlist-heading">
@@ -105,10 +170,14 @@ function LibraryView({ library, playback, savedPlaylist, lyricsCandidates, lyric
         {filters.map(([value, label]) => <button key={value} type="button" aria-pressed={category === value}
           onClick={() => selectCategory(value)}>{label}</button>)}
       </div>}
-      {showSort && <div className="library-sort" role="group" aria-label="정렬">
-        <ArrowDown size={15} aria-hidden="true" className="sort-icon" />
-        {SORTS.map(([value, label]) => <button key={value} type="button" aria-pressed={sort === value}
-          onClick={() => setSort(value)}>{label}</button>)}
+      {(showSort || canSelect) && <div className="library-toolbar">
+        {showSort && <div className="library-sort" role="group" aria-label="정렬">
+          <ArrowDown size={15} aria-hidden="true" className="sort-icon" />
+          {SORTS.map(([value, label]) => <button key={value} type="button" aria-pressed={sort === value}
+            onClick={() => setSort(value)}>{label}</button>)}
+        </div>}
+        {canSelect && <button type="button" className={`select-toggle ${selecting ? 'selected' : ''}`}
+          aria-pressed={selecting} onClick={toggleSelecting}>{selecting ? '선택 완료' : '다중 선택'}</button>}
       </div>}
       {(songs.length > 0 || playlists.length > 0) && <label className="library-search">
         <Search size={18} aria-hidden="true" /><input type="search" aria-label="재생목록 검색" placeholder="재생목록에서 검색"
@@ -138,6 +207,33 @@ function LibraryView({ library, playback, savedPlaylist, lyricsCandidates, lyric
         onClick={() => play(scopedTracks[0].id)}>전체 재생</GlassButton>}
       {playback.message && <p className="playlist-message" role="status">{playback.message}</p>}
 
+      {selecting && (
+        <section className="panel select-bar" aria-label="선택한 곡 작업">
+          <div className="select-bar-head">
+            <strong>{selected.size}곡 선택</strong>
+            <div className="select-bar-links">
+              <button type="button" className="text-button" onClick={() => setSelected(visibleSelectedAll ? new Set() : new Set(visible.map((song) => song.id)))}>
+                {visibleSelectedAll ? '선택 해제' : '전체 선택'}
+              </button>
+              <button type="button" className="text-button" onClick={exitSelecting}>완료</button>
+            </div>
+          </div>
+          <div className="select-actions">
+            <button type="button" className="effect-chip" disabled={selected.size === 0} onClick={batchFavorite}>
+              {allFavorite ? '즐겨찾기 해제' : '즐겨찾기 추가'}
+            </button>
+            <button type="button" className="effect-chip" disabled={selected.size === 0}
+              onClick={() => setBatchPanel('playlist')}>플레이리스트 추가</button>
+            <button type="button" className="effect-chip" disabled={selected.size === 0}
+              onClick={() => { setBatchTags({ artist: '', album: '' }); setBatchPanel('tags'); }}>태그 수정</button>
+            <button type="button" className="effect-chip" disabled={selected.size === 0}
+              onClick={() => { send('reencodeBatch', { ids: selectedIds }); exitSelecting(); }}>다시 변환</button>
+            <button type="button" className="effect-chip danger-chip" disabled={selected.size === 0}
+              onClick={() => setBatchPanel('delete')}>삭제</button>
+          </div>
+        </section>
+      )}
+
       {grouped ? <GroupList type={category} songs={songs} term={term} select={selectDetail} />
         : groupedPlaylists ? <GroupButtons
           groups={playlists.filter((entry) => includes(entry.name, term)).map((entry) => ({
@@ -145,12 +241,19 @@ function LibraryView({ library, playback, savedPlaylist, lyricsCandidates, lyric
           }))}
           empty={term ? '일치하는 플레이리스트가 없습니다.' : '새 플레이리스트에 원하는 곡을 모아 보세요.'}
           icon={ListMusic} select={(id) => selectDetail('playlist', id)} />
+        : smartGroups ? <GroupButtons
+          groups={SMART_LISTS.map(([id, label]) => ({ id, title: label, count: songs.filter((song) => matchesSmart(song, id)).length }))}
+          empty="곡을 저장하면 스마트 목록이 만들어집니다."
+          icon={Sparkles} select={(id) => selectDetail('smart', id)} />
         : visible.length > 0 ? <ul className="panel song-list" aria-label="음원 목록">
           {visible.map((song) => <SongRow key={song.id} song={song} favorite={favoritesSet.has(song.id)}
             playing={playback.id === song.id && playback.playing} active={playback.id === song.id}
             enabled={Boolean(playback.ready)} allowRemove={!activeDetail && category === 'all'} play={play}
+            selecting={selecting} selected={selected.has(song.id)} onToggleSelect={toggleSelected}
             onLongPress={(target) => setActionSong(target)} />)}
-        </ul> : <LibraryEmpty text={term ? '검색 결과가 없습니다.' : category === 'favorites' ? '즐겨찾기에 넣은 곡이 없습니다.'
+        </ul> : <LibraryEmpty text={term ? '검색 결과가 없습니다.'
+          : activeDetail && detail.type === 'smart' ? '조건에 맞는 곡이 없습니다.'
+          : category === 'favorites' ? '즐겨찾기에 넣은 곡이 없습니다.'
           : activeDetail ? '아직 이 목록에 저장된 곡이 없습니다.' : '다운로드한 MP3가 여기에 표시됩니다.'} />}
 
       {actionSong && (
@@ -229,6 +332,73 @@ function LibraryView({ library, playback, savedPlaylist, lyricsCandidates, lyric
           </div>
         </div>
       )}
+
+      {batchPanel === 'playlist' && (
+        <div className="exit-overlay" onClick={() => setBatchPanel('')}>
+          <div className="exit-card" role="dialog" aria-modal="true" aria-label="플레이리스트에 추가" onClick={(event) => event.stopPropagation()}>
+            <h2>어느 플레이리스트에 추가할까요?</h2>
+            <p>{selected.size}곡 선택됨</p>
+            {playlists.length > 0 ? (
+              <div className="song-action-list">
+                {playlists.map((entry) => (
+                  <button type="button" key={entry.id} onClick={() => {
+                    send('addToPlaylistBatch', { playlistId: entry.id, ids: selectedIds });
+                    exitSelecting();
+                  }}><ListMusic size={18} aria-hidden="true" /> {entry.name}</button>
+                ))}
+                <button type="button" onClick={() => setBatchPanel('')}>취소</button>
+              </div>
+            ) : <div className="exit-actions"><button type="button" onClick={() => setBatchPanel('')}>닫기</button></div>}
+          </div>
+        </div>
+      )}
+
+      {batchPanel === 'tags' && (
+        <form className="exit-overlay" aria-label="태그 일괄 수정" onClick={() => setBatchPanel('')}
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (batchTags.artist.trim() || batchTags.album.trim()) {
+              send('updateTagsBatch', { ids: selectedIds, artist: batchTags.artist, album: batchTags.album });
+              exitSelecting();
+            }
+          }}>
+          <div className="exit-card tag-edit-card" onClick={(event) => event.stopPropagation()}>
+            <h2>태그 일괄 수정</h2>
+            <p>{selected.size}곡 · 빈 칸은 기존 값을 유지합니다. 재생 중인 곡은 제외됩니다.</p>
+            <label>가수
+              <input value={batchTags.artist} maxLength={500} placeholder="새 가수명"
+                onFocus={(event) => setTimeout(() => event.target.scrollIntoView({ block: 'center' }), 350)}
+                onChange={(event) => setBatchTags({ ...batchTags, artist: event.target.value })} />
+            </label>
+            <label>앨범
+              <input value={batchTags.album} maxLength={500} placeholder="새 앨범명"
+                onFocus={(event) => setTimeout(() => event.target.scrollIntoView({ block: 'center' }), 350)}
+                onChange={(event) => setBatchTags({ ...batchTags, album: event.target.value })} />
+            </label>
+            <div className="exit-actions">
+              <button type="button" onClick={() => setBatchPanel('')}>취소</button>
+              <button type="submit" className="exit-confirm" disabled={!batchTags.artist.trim() && !batchTags.album.trim()}>적용</button>
+            </div>
+          </div>
+        </form>
+      )}
+
+      {batchPanel === 'delete' && (
+        <div className="exit-overlay" onClick={() => setBatchPanel('')}>
+          <div className="exit-card" role="alertdialog" aria-modal="true" aria-label="파일 일괄 삭제 확인" onClick={(event) => event.stopPropagation()}>
+            <span className="exit-icon danger-icon"><Trash2 size={22} aria-hidden="true" /></span>
+            <h2>선택한 {selected.size}곡을 삭제할까요?</h2>
+            <p>기기에서 파일을 완전히 삭제합니다. 재생 중인 곡은 제외됩니다.</p>
+            <div className="exit-actions">
+              <button type="button" onClick={() => setBatchPanel('')}>취소</button>
+              <button type="button" className="delete-confirm-btn" onClick={() => {
+                send('deleteSongsBatch', { ids: selectedIds });
+                exitSelecting();
+              }}>삭제</button>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 }
@@ -250,11 +420,13 @@ function sameLibraryProps(prev, next) {
 
 export const Library = memo(LibraryView, sameLibraryProps);
 
-function SongRow({ song, favorite, active, playing, enabled, allowRemove, play, onLongPress }) {
+function SongRow({ song, favorite, active, playing, enabled, allowRemove, play, onLongPress,
+  selecting, selected, onToggleSelect }) {
   const pressTimer = useRef(null);
   const longPressed = useRef(false);
 
   function pressStart() {
+    if (selecting) return;
     longPressed.current = false;
     pressTimer.current = setTimeout(() => {
       longPressed.current = true;
@@ -271,14 +443,19 @@ function SongRow({ song, favorite, active, playing, enabled, allowRemove, play, 
   }
 
   return (
-    <li className="song-row" data-active={active}>
-      <button type="button" className="song-main" aria-current={active || undefined} disabled={!enabled}
+    <li className={`song-row ${selecting ? 'selecting' : ''} ${selected ? 'selected' : ''}`} data-active={active}>
+      <button type="button" className="song-main" aria-current={active || undefined}
+        aria-pressed={selecting ? selected : undefined} disabled={!enabled && !selecting}
         onPointerDown={pressStart} onPointerUp={pressEnd} onPointerLeave={pressEnd} onPointerCancel={pressEnd}
-        onContextMenu={(event) => { event.preventDefault(); onLongPress?.(song); }}
+        onContextMenu={(event) => { event.preventDefault(); if (!selecting) onLongPress?.(song); }}
         onClick={() => {
+          if (selecting) { onToggleSelect?.(song.id); return; }
           if (longPressed.current) { longPressed.current = false; return; }
           play(song.id);
         }}>
+        {selecting && <span className={`select-check ${selected ? 'checked' : ''}`} aria-hidden="true">
+          {selected && <Check size={14} strokeWidth={3} />}
+        </span>}
         <span className="row-art"><Cover song={song} className="song-cover" />
           {playing && <span className="playing-marker"><AudioLines size={15} aria-hidden="true" /></span>}
         </span>
@@ -289,9 +466,9 @@ function SongRow({ song, favorite, active, playing, enabled, allowRemove, play, 
           <small>{[song.artist, song.duration > 0 ? durationText(Math.floor(song.duration / 1000)) : ''].filter(Boolean).join(' · ') || 'MP3'}</small>
         </span>
       </button>
-      <button type="button" className="row-action row-heart" aria-label={`${song.title} ${favorite ? '즐겨찾기 해제' : '즐겨찾기에 추가'}`}
-        aria-pressed={favorite} onClick={() => send('favorite', { id: song.id })}><Heart size={17} fill={favorite ? 'currentColor' : 'none'} /></button>
-      {allowRemove && <button type="button" className="row-action" aria-label={`${song.title}을 전체 곡 목록에서 제거`}
+      {!selecting && <button type="button" className="row-action row-heart" aria-label={`${song.title} ${favorite ? '즐겨찾기 해제' : '즐겨찾기에 추가'}`}
+        aria-pressed={favorite} onClick={() => send('favorite', { id: song.id })}><Heart size={17} fill={favorite ? 'currentColor' : 'none'} /></button>}
+      {!selecting && allowRemove && <button type="button" className="row-action" aria-label={`${song.title}을 전체 곡 목록에서 제거`}
         onClick={() => send('removeTrack', { id: song.id })}><X size={16} /></button>}
     </li>
   );

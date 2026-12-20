@@ -122,6 +122,14 @@ public final class PlaybackService extends MediaLibraryService {
     private static volatile long pendingWearCommandAt = 0;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Runnable wearPublish = this::pushWearState;
+    private static final long SLEEP_FADE_MS = 15_000L;
+    private final Runnable sleepTick = this::onSleepTick;
+    private volatile long sleepEndsAt;
+    private volatile long sleepEndsAtWall;
+    private volatile int sleepMinutes;
+    private float sleepBaseVolume = 1f;
+    private float lastSleepVolume = -1f;
+    private boolean sleepFading;
 
     static String currentSongId() { return activeSongId; }
 
@@ -129,6 +137,33 @@ public final class PlaybackService extends MediaLibraryService {
         PlaybackService service = activeInstance;
         if (service != null) service.mainHandler.post(service::pushWearState);
         else WearBridge.publishUnavailable(context);
+    }
+
+    static boolean setSleepTimer(int minutes) {
+        PlaybackService service = activeInstance;
+        if (service == null || service.player == null) return false;
+        service.mainHandler.post(() -> service.startSleepTimer(minutes));
+        return true;
+    }
+
+    static void cancelSleepTimer() {
+        PlaybackService service = activeInstance;
+        if (service != null && service.player != null) service.mainHandler.post(service::stopSleepTimer);
+    }
+
+    static JSONObject sleepInfo() {
+        try {
+            PlaybackService service = activeInstance;
+            JSONObject info = new JSONObject();
+            if (service == null || service.sleepEndsAt <= 0) {
+                return info.put("active", false).put("minutes", 0).put("remainingMs", 0).put("endsAt", 0);
+            }
+            long remaining = Math.max(0, service.sleepEndsAt - android.os.SystemClock.elapsedRealtime());
+            return info.put("active", remaining > 0).put("minutes", service.sleepMinutes)
+                    .put("remainingMs", remaining).put("endsAt", service.sleepEndsAtWall);
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     static void commandFromWatch(Context context, String raw) {
@@ -176,8 +211,15 @@ public final class PlaybackService extends MediaLibraryService {
                 }
                 if (events.containsAny(Player.EVENT_VOLUME_CHANGED, Player.EVENT_REPEAT_MODE_CHANGED,
                         Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)) {
-                    lastPlayback.edit().putBoolean("shuffle", player.getShuffleModeEnabled())
-                            .putInt("repeat", player.getRepeatMode()).putFloat("volume", player.getVolume()).apply();
+                    boolean fadeVolume = sleepEndsAt > 0 && lastSleepVolume >= 0f
+                            && Math.abs(player.getVolume() - lastSleepVolume) < 0.001f;
+                    SharedPreferences.Editor editor = lastPlayback.edit()
+                            .putBoolean("shuffle", player.getShuffleModeEnabled()).putInt("repeat", player.getRepeatMode());
+                    if (events.contains(Player.EVENT_VOLUME_CHANGED) && !fadeVolume) {
+                        if (sleepEndsAt > 0) sleepBaseVolume = player.getVolume();
+                        editor.putFloat("volume", player.getVolume());
+                    }
+                    editor.apply();
                 }
                 scheduleWearPublish();
             }
@@ -208,6 +250,76 @@ public final class PlaybackService extends MediaLibraryService {
         scheduleWearPublish();
     }
 
+    private void startSleepTimer(int minutes) {
+        if (player == null) return;
+        stopSleepTimerInternal();
+        sleepMinutes = Math.max(1, minutes);
+        sleepEndsAt = android.os.SystemClock.elapsedRealtime() + sleepMinutes * 60_000L;
+        sleepEndsAtWall = System.currentTimeMillis() + sleepMinutes * 60_000L;
+        sleepBaseVolume = player.getVolume();
+        lastSleepVolume = -1f;
+        sleepFading = false;
+        mainHandler.removeCallbacks(sleepTick);
+        mainHandler.post(sleepTick);
+        notifySleepChanged();
+    }
+
+    private void stopSleepTimerInternal() {
+        mainHandler.removeCallbacks(sleepTick);
+        if (sleepFading && player != null && lastSleepVolume >= 0f) {
+            lastSleepVolume = -1f;
+            player.setVolume(sleepBaseVolume);
+        }
+        sleepEndsAt = 0;
+        sleepEndsAtWall = 0;
+        sleepMinutes = 0;
+        sleepFading = false;
+        lastSleepVolume = -1f;
+    }
+
+    private void stopSleepTimer() {
+        stopSleepTimerInternal();
+        notifySleepChanged();
+    }
+
+    private void onSleepTick() {
+        if (sleepEndsAt <= 0) return;
+        if (player == null) {
+            sleepEndsAt = 0;
+            sleepEndsAtWall = 0;
+            sleepMinutes = 0;
+            return;
+        }
+        long remaining = sleepEndsAt - android.os.SystemClock.elapsedRealtime();
+        if (remaining <= 0) {
+            if (sleepFading && lastSleepVolume >= 0f) {
+                lastSleepVolume = -1f;
+                player.setVolume(sleepBaseVolume);
+            }
+            if (player.getPlayWhenReady() && player.getPlaybackState() != Player.STATE_ENDED) player.pause();
+            sleepEndsAt = 0;
+            sleepEndsAtWall = 0;
+            sleepMinutes = 0;
+            sleepFading = false;
+            lastSleepVolume = -1f;
+            notifySleepChanged();
+            scheduleWearPublish();
+            return;
+        }
+        if (remaining <= SLEEP_FADE_MS) {
+            float factor = Math.max(0f, Math.min(1f, remaining / (float) SLEEP_FADE_MS));
+            float target = sleepBaseVolume * factor;
+            sleepFading = true;
+            lastSleepVolume = target;
+            player.setVolume(target);
+        }
+        mainHandler.postDelayed(sleepTick, 500);
+    }
+
+    private void notifySleepChanged() {
+        MusicSession.get(getApplicationContext()).refresh();
+    }
+
     @Override
     public MediaLibrarySession onGetSession(MediaSession.ControllerInfo controller) {
         return session;
@@ -216,6 +328,10 @@ public final class PlaybackService extends MediaLibraryService {
     @Override
     public void onDestroy() {
         mainHandler.removeCallbacks(wearPublish);
+        mainHandler.removeCallbacks(sleepTick);
+        sleepEndsAt = 0;
+        sleepEndsAtWall = 0;
+        sleepMinutes = 0;
         if (activeInstance == this) activeInstance = null;
         WearBridge.publishUnavailable(this);
         getSharedPreferences("music", MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(themeListener);

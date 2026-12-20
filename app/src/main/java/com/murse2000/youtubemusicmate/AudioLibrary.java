@@ -355,6 +355,7 @@ final class AudioLibrary {
         if (scope.equals("favorites")) return favorites();
         if (scope.equals("recent")) return recentlyPlayed();
         if (scope.equals("frequent")) return mostPlayed();
+        if (scope.startsWith("smart:")) return smartList(scope.substring("smart:".length()));
         if (scope.startsWith("playlist:")) return playlistSongs(scope.substring("playlist:".length()));
         List<Song> tracks = snapshot();
         if (scope.startsWith("artist:")) tracks.removeIf(song -> !song.artist().equals(scope.substring(7)));
@@ -378,13 +379,82 @@ final class AudioLibrary {
 
     synchronized JSONObject forInterface() {
         try {
+            String signature = currentEncodeSignature();
             JSONArray tracks = new JSONArray();
-            for (Song song : songs.values()) tracks.put(song.toJson(false));
+            for (Song song : songs.values()) {
+                JSONObject row = song.toJson(false);
+                row.put("needsEncode", !signature.equals(converted.get(song.id())));
+                tracks.put(row);
+            }
             return new JSONObject().put("songs", tracks).put("playlists", playlistJson())
                     .put("favorites", new JSONArray(favorites));
         } catch (JSONException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    synchronized List<Song> smartList(String rule) {
+        List<Song> result = new ArrayList<>();
+        String signature = currentEncodeSignature();
+        long cutoff = System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000;
+        String normalizedRule = rule == null ? "" : rule;
+        for (Song song : songs.values()) {
+            switch (normalizedRule) {
+                case "no_lyrics" -> {
+                    if (!song.lyrics() && !song.synced()) result.add(song);
+                }
+                case "needs_encode" -> {
+                    if (!signature.equals(converted.get(song.id()))) result.add(song);
+                }
+                case "recent_added" -> {
+                    if (song.addedAt() >= cutoff) result.add(song);
+                }
+                case "never_played" -> {
+                    if (song.playCount() == 0 && song.lastPlayedAt() == 0) result.add(song);
+                }
+                case "played_10plus" -> {
+                    if (song.playCount() >= 10) result.add(song);
+                }
+                default -> { }
+            }
+        }
+        switch (normalizedRule) {
+            case "no_lyrics" -> result.sort((a, b) -> a.title().compareToIgnoreCase(b.title()));
+            case "recent_added", "never_played" -> result.sort((a, b) -> Long.compare(b.addedAt(), a.addedAt()));
+            case "played_10plus" -> result.sort((a, b) -> {
+                int byCount = Integer.compare(b.playCount(), a.playCount());
+                return byCount != 0 ? byCount : Long.compare(b.lastPlayedAt(), a.lastPlayedAt());
+            });
+            default -> { }
+        }
+        return result;
+    }
+
+    synchronized int setFavorites(List<String> ids, boolean favorite) {
+        int changed = 0;
+        for (String id : ids) {
+            if (!songs.containsKey(id)) continue;
+            if (favorite ? favorites.add(id) : favorites.remove(id)) changed++;
+        }
+        if (changed > 0) persist();
+        return changed;
+    }
+
+    synchronized int addToPlaylistAll(String playlistId, List<String> ids) {
+        Playlist playlist = playlists.get(playlistId);
+        if (playlist == null) return 0;
+        List<String> tracks = new ArrayList<>(playlist.tracks());
+        int added = 0;
+        for (String id : ids) {
+            if (songs.containsKey(id) && !tracks.contains(id)) {
+                tracks.add(id);
+                added++;
+            }
+        }
+        if (added == 0) return 0;
+        playlists.put(playlistId, new Playlist(playlistId, playlist.name(), Collections.unmodifiableList(tracks)));
+        persist();
+        return added;
     }
 
     synchronized void addSaved(MusicEngine.Saved saved, MusicEngine.Track track) {
@@ -416,6 +486,9 @@ final class AudioLibrary {
         if (id == null || signature == null) return;
         if (signature.equals(converted.put(id, signature))) return;
         preferences.edit().putString("converted", convertedJson().toString()).apply();
+        main.post(() -> {
+            for (Runnable listener : listeners) listener.run();
+        });
     }
 
     synchronized int countOutdated(String signature) {
