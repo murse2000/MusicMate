@@ -131,15 +131,24 @@ final class UpdateManager {
             if (assets == null) return null;
             String abi = "";
             if (Build.SUPPORTED_ABIS.length > 0) abi = Build.SUPPORTED_ABIS[0];
+            // 같은 릴리스에 워치용 APK도 함께 올라오므로 워치 APK는 제외하고 폰용만 고른다.
             JSONObject best = null;
             for (int i = 0; i < assets.length(); i++) {
                 JSONObject asset = assets.getJSONObject(i);
                 String name = asset.optString("name", "");
-                if (!name.toLowerCase().endsWith(".apk")) continue;
+                String lower = name.toLowerCase(java.util.Locale.ROOT);
+                if (!lower.endsWith(".apk") || lower.contains("watch") || lower.contains("wear")) continue;
                 if (best == null) {
                     best = asset;
-                } else if (!abi.isEmpty() && name.contains(abi)
-                        && !best.optString("name", "").contains(abi)) {
+                    continue;
+                }
+                String bestLower = best.optString("name", "").toLowerCase(java.util.Locale.ROOT);
+                boolean betterAbi = !abi.isEmpty() && lower.contains(abi) && !bestLower.contains(abi);
+                boolean betterName = lower.contains("youtubemusicmate") && !bestLower.contains("youtubemusicmate");
+                boolean samePrefs = !betterAbi && !betterName && lower.contains(abi) == bestLower.contains(abi)
+                        && lower.contains("youtubemusicmate") == bestLower.contains("youtubemusicmate");
+                if (betterAbi || betterName
+                        || (samePrefs && asset.optLong("size", 0) > best.optLong("size", 0))) {
                     best = asset;
                 }
             }
