@@ -13,9 +13,12 @@ import android.os.Process;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.ForwardingPlayer;
+import androidx.media3.common.HeartRating;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.Player;
+import androidx.media3.common.Rating;
+import androidx.media3.common.ThumbRating;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.session.CommandButton;
@@ -60,6 +63,15 @@ public final class PlaybackService extends MediaLibraryService {
     private static final String RECENT = "recent";
     private static final String RECENT_PLAYED = "recentPlayed";
     private static final String TOP_PLAYED = "topPlayed";
+    private static final String SMART = "smart";
+    private static final String SMART_PREFIX = "smart:";
+    private static final String[][] SMART_LISTS = {
+            {SMART_PREFIX + "no_lyrics", "가사 없는 곡"},
+            {SMART_PREFIX + "needs_encode", "음질·음량 설정이 다른 곡"},
+            {SMART_PREFIX + "recent_added", "최근 7일 추가"},
+            {SMART_PREFIX + "never_played", "한 번도 안 들은 곡"},
+            {SMART_PREFIX + "played_10plus", "10회 이상 재생"},
+    };
     private static final String ARTISTS = "artists";
     private static final String ALBUMS = "albums";
     private static final String LIST_PREFIX = "playlist:";
@@ -73,10 +85,12 @@ public final class PlaybackService extends MediaLibraryService {
     private static final MediaItem RECENT_ITEM = folder(RECENT, "최근 추가한 곡", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED);
     private static final MediaItem RECENT_PLAYED_ITEM = folder(RECENT_PLAYED, "최근 재생", MediaMetadata.MEDIA_TYPE_PLAYLIST);
     private static final MediaItem TOP_PLAYED_ITEM = folder(TOP_PLAYED, "자주 듣는 곡", MediaMetadata.MEDIA_TYPE_PLAYLIST);
+    private static final MediaItem SMART_ITEM = folder(SMART, "스마트 목록", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED);
     private static final MediaItem ARTISTS_ITEM = folder(ARTISTS, "가수별", MediaMetadata.MEDIA_TYPE_FOLDER_ARTISTS);
     private static final MediaItem ALBUMS_ITEM = folder(ALBUMS, "앨범별", MediaMetadata.MEDIA_TYPE_FOLDER_ALBUMS);
     private static final List<MediaItem> ROOT_CHILDREN = Arrays.asList(ALL_ITEM, FAVORITES_ITEM, COLLECTION_ITEM, EXPLORE_ITEM);
-    private static final List<MediaItem> EXPLORE_CHILDREN = Arrays.asList(RECENT_ITEM, RECENT_PLAYED_ITEM, TOP_PLAYED_ITEM, ARTISTS_ITEM, ALBUMS_ITEM);
+    private static final List<MediaItem> EXPLORE_CHILDREN = Arrays.asList(RECENT_ITEM, RECENT_PLAYED_ITEM, TOP_PLAYED_ITEM,
+            SMART_ITEM, ARTISTS_ITEM, ALBUMS_ITEM);
     private static final SessionCommand ADD_FAVORITE = new SessionCommand("musicmate.addFavorite", Bundle.EMPTY);
     private static final SessionCommand REMOVE_FAVORITE = new SessionCommand("musicmate.removeFavorite", Bundle.EMPTY);
     private static final CommandButton ADD_FAVORITE_BUTTON = new CommandButton.Builder(CommandButton.ICON_HEART_UNFILLED)
@@ -389,6 +403,7 @@ public final class PlaybackService extends MediaLibraryService {
         List<AudioLibrary.Playlist> lists = library.playlists();
         session.notifyChildrenChanged(COLLECTION, lists.size(), null);
         for (AudioLibrary.Playlist list : lists) session.notifyChildrenChanged(LIST_PREFIX + list.id(), list.tracks().size(), null);
+        notifySmartChanged();
         updateBrowseGroups();
         updatePlaybackButtons();
         scheduleWearPublish();
@@ -399,7 +414,16 @@ public final class PlaybackService extends MediaLibraryService {
         if (session == null) return;
         session.notifyChildrenChanged(RECENT_PLAYED, library.recentlyPlayed().size(), null);
         session.notifyChildrenChanged(TOP_PLAYED, library.mostPlayed().size(), null);
+        notifySmartChanged();
         scheduleWearPublish();
+    }
+
+    private void notifySmartChanged() {
+        if (session == null) return;
+        session.notifyChildrenChanged(SMART, SMART_LISTS.length, null);
+        for (String[] entry : SMART_LISTS) {
+            session.notifyChildrenChanged(entry[0], browseQueue(entry[0]).size(), null);
+        }
     }
 
     private void scheduleWearPublish() {
@@ -578,6 +602,7 @@ public final class PlaybackService extends MediaLibraryService {
         session.notifyChildrenChanged(RECENT, library.recentlyAdded().size(), null);
         session.notifyChildrenChanged(RECENT_PLAYED, library.recentlyPlayed().size(), null);
         session.notifyChildrenChanged(TOP_PLAYED, library.mostPlayed().size(), null);
+        notifySmartChanged();
         session.notifyChildrenChanged(EXPLORE, EXPLORE_CHILDREN.size(), null);
         List<AudioLibrary.Playlist> lists = library.playlists();
         session.notifyChildrenChanged(COLLECTION, lists.size(), null);
@@ -666,6 +691,20 @@ public final class PlaybackService extends MediaLibraryService {
         }
 
         @Override
+        public ListenableFuture<SessionResult> onSetRating(MediaSession session, MediaSession.ControllerInfo controller,
+                Rating rating) {
+            MediaItem current = player.getCurrentMediaItem();
+            if (current == null) return Futures.immediateFuture(new SessionResult(SessionError.ERROR_BAD_VALUE));
+            return applyRating(controller, current.mediaId, rating);
+        }
+
+        @Override
+        public ListenableFuture<SessionResult> onSetRating(MediaSession session, MediaSession.ControllerInfo controller,
+                String mediaId, Rating rating) {
+            return applyRating(controller, mediaId, rating);
+        }
+
+        @Override
         public ListenableFuture<SessionResult> onCustomCommand(MediaSession session, MediaSession.ControllerInfo controller,
                 SessionCommand command, Bundle args) {
             if (!ADD_FAVORITE.equals(command) && !REMOVE_FAVORITE.equals(command)
@@ -706,6 +745,7 @@ public final class PlaybackService extends MediaLibraryService {
                 MediaSession.ControllerInfo browser, String parentId, int page, int pageSize, LibraryParams params) {
             if (ROOT.equals(parentId)) return page(ROOT_CHILDREN, page, pageSize, params);
             if (EXPLORE.equals(parentId)) return page(EXPLORE_CHILDREN, page, pageSize, params);
+            if (SMART.equals(parentId)) return page(smartFolders(), page, pageSize, params);
             if (COLLECTION.equals(parentId)) {
                 List<MediaItem> folders = new ArrayList<>();
                 for (AudioLibrary.Playlist list : library.playlists()) folders.add(playlistFolder(list));
@@ -735,6 +775,10 @@ public final class PlaybackService extends MediaLibraryService {
             if (mediaId.startsWith(LIST_PREFIX) && !mediaId.contains("/")) {
                 AudioLibrary.Playlist list = library.playlist(mediaId.substring(LIST_PREFIX.length()));
                 if (list != null) return Futures.immediateFuture(LibraryResult.ofItem(playlistFolder(list), null));
+            }
+            if (isSmartScope(mediaId)) {
+                MediaItem smart = smartFolder(mediaId);
+                if (smart != null) return Futures.immediateFuture(LibraryResult.ofItem(smart, null));
             }
             if (isGroup(mediaId) && !mediaId.contains("/") && !browseQueue(mediaId).isEmpty()) {
                 return Futures.immediateFuture(LibraryResult.ofItem(groupFolder(mediaId), null));
@@ -783,9 +827,12 @@ public final class PlaybackService extends MediaLibraryService {
                 }
                 String query = selection.requestMetadata.searchQuery;
                 if (query != null) {
+                    CarSearch.PlaybackPlan plan = search.plan(query, options);
+                    if (!plan.songs().isEmpty()) {
+                        if (plan.shuffle()) player.setShuffleModeEnabled(true);
+                        return queue(items(plan.songs(), true, ""), 0, startPositionMs);
+                    }
                     if (search.isGeneralRequest(query, options)) return onPlaybackResumption(session, controller, true);
-                    List<AudioLibrary.Song> matches = search.playback(query, options);
-                    if (!matches.isEmpty()) return queue(items(matches, true, ""), 0, startPositionMs);
                 }
             } else {
                 // Resolve each identifier and keep its position in the requested queue.
@@ -832,6 +879,27 @@ public final class PlaybackService extends MediaLibraryService {
         }
     }
 
+    private ListenableFuture<SessionResult> applyRating(MediaSession.ControllerInfo controller, String mediaId, Rating rating) {
+        if (!canControlLibrary(controller) && !controller.isTrusted()) {
+            return Futures.immediateFuture(new SessionResult(SessionError.ERROR_PERMISSION_DENIED));
+        }
+        AudioLibrary.Song song = resolveId(mediaId);
+        if (song == null) return Futures.immediateFuture(new SessionResult(SessionError.ERROR_BAD_VALUE));
+        Boolean favorite = ratingFavorite(rating);
+        if (favorite == null) return Futures.immediateFuture(new SessionResult(SessionError.ERROR_NOT_SUPPORTED));
+        if (!library.setFavorite(song.id(), favorite)) {
+            return Futures.immediateFuture(new SessionResult(SessionError.ERROR_BAD_VALUE));
+        }
+        updatePlaybackButtons();
+        return Futures.immediateFuture(new SessionResult(SessionResult.RESULT_SUCCESS));
+    }
+
+    private static Boolean ratingFavorite(Rating rating) {
+        if (rating instanceof HeartRating heart) return heart.isHeart();
+        if (rating instanceof ThumbRating thumb) return thumb.isThumbsUp();
+        return null;
+    }
+
     private AudioLibrary.Song resolveId(String id) {
         if (!id.contains("/")) return library.find(id);
         String scope = scope(id);
@@ -853,7 +921,11 @@ public final class PlaybackService extends MediaLibraryService {
 
     private static boolean isScopedQueue(String id) {
         return !id.contains("/") && (FAVORITES.equals(id) || RECENT.equals(id) || RECENT_PLAYED.equals(id)
-                || TOP_PLAYED.equals(id) || id.startsWith(LIST_PREFIX) || isGroup(id));
+                || TOP_PLAYED.equals(id) || id.startsWith(LIST_PREFIX) || id.startsWith(SMART_PREFIX) || isGroup(id));
+    }
+
+    private static boolean isSmartScope(String id) {
+        return id.startsWith(SMART_PREFIX) && !id.contains("/");
     }
 
     private static boolean isGroup(String id) { return id.startsWith(ARTIST_PREFIX) || id.startsWith(ALBUM_PREFIX); }
@@ -894,8 +966,32 @@ public final class PlaybackService extends MediaLibraryService {
         return folder(LIST_PREFIX + list.id(), list.name(), MediaMetadata.MEDIA_TYPE_PLAYLIST, artwork, songs.size());
     }
 
+    private List<MediaItem> smartFolders() {
+        List<MediaItem> folders = new ArrayList<>();
+        for (String[] entry : SMART_LISTS) {
+            MediaItem folder = smartFolder(entry[0]);
+            if (folder != null) folders.add(folder);
+        }
+        return folders;
+    }
+
+    private MediaItem smartFolder(String id) {
+        for (String[] entry : SMART_LISTS) {
+            if (!entry[0].equals(id)) continue;
+            List<AudioLibrary.Song> songs = browseQueue(id);
+            Uri artwork = songs.isEmpty() ? null : PlaybackArtworkProvider.uri(this, songs.get(0));
+            return folder(id, entry[1], MediaMetadata.MEDIA_TYPE_PLAYLIST, artwork, songs.size());
+        }
+        return null;
+    }
+
     private List<MediaItem> searchResults(String query) {
         List<MediaItem> results = new ArrayList<>();
+        List<AudioLibrary.Song> collection = search.collection(query);
+        if (!collection.isEmpty()) {
+            results.addAll(items(collection, false, ""));
+            return results;
+        }
         for (AudioLibrary.Playlist list : search.playlists(query)) results.add(playlistFolder(list));
         results.addAll(items(search.songs(query), false, ""));
         return results;
@@ -911,6 +1007,7 @@ public final class PlaybackService extends MediaLibraryService {
             case RECENT -> R.drawable.car_new;
             case RECENT_PLAYED -> R.drawable.car_history;
             case TOP_PLAYED -> R.drawable.car_chart;
+            case SMART -> R.drawable.car_chart;
             case ARTISTS -> R.drawable.car_artist;
             case ALBUMS -> R.drawable.car_album;
             default -> 0;
