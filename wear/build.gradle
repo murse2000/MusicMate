@@ -1,0 +1,26 @@
+plugins {
+    id 'com.android.application' version '8.10.1'
+}
+
+android {
+    namespace 'com.murse2000.youtubemusicmate.wear'
+    compileSdk 36
+
+    defaultConfig {
+        // 같은 패키지명을 쓰는 워치 전용 APK (폰과 별도 기기에 설치)
+        applicationId 'com.murse2000.youtubemusicmate'
+        minSdk 30
+        targetSdk 35
+        versionCode 1
+        versionName '0.11.0'
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'com.google.android.gms:play-services-wearable:20.0.1'
+}

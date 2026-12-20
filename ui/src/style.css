@@ -175,7 +175,8 @@ footer { display: flex; align-items: center; justify-content: center; gap: 7px; 
 .backup-row { display: flex; gap: 14px; margin: 0 0 4px; }
 .theme-panel { padding: 17px; margin-bottom: 13px; }
 .version-panel { padding: 17px; margin-bottom: 13px; }
-.cleanup-panel, .report-panel, .download-settings-panel { padding: 17px; margin-bottom: 13px; }
+.cleanup-panel, .report-panel, .download-settings-panel, .watch-panel { padding: 17px; margin-bottom: 13px; }
+.watch-panel .theme-hint + .theme-hint { margin-top: 6px; }
 .cleanup-scan { margin-top: 10px; }
 .cleanup-ok { margin-top: 10px; font-size: 13px; color: #a5e7be; }
 .cleanup-group { margin-top: 12px; padding-top: 12px; border-top: 1px solid #ffffff14; font-size: 13px; color: #f4e4ee; }

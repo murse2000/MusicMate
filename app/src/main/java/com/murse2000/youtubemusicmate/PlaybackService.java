@@ -1,10 +1,13 @@
 package com.murse2000.youtubemusicmate;
 
 import android.app.PendingIntent;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Process;
 
 import androidx.media3.common.AudioAttributes;
@@ -43,6 +46,7 @@ import java.util.TreeMap;
 
 import org.json.JSONArray;
 import org.json.JSONException;
+import org.json.JSONObject;
 
 @UnstableApi
 public final class PlaybackService extends MediaLibraryService {
@@ -113,8 +117,26 @@ public final class PlaybackService extends MediaLibraryService {
     };
     // 현재 재생 중인(일시정지 포함) 곡 id. 이 곡은 파일을 다시 쓰는 태그 수정/가사 적용을 피한다.
     private static volatile String activeSongId = "";
+    private static volatile PlaybackService activeInstance;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final Runnable wearPublish = this::pushWearState;
 
     static String currentSongId() { return activeSongId; }
+
+    static void requestWearStateFromWatch(Context context) {
+        PlaybackService service = activeInstance;
+        if (service != null) service.mainHandler.post(service::pushWearState);
+        else WearBridge.publishUnavailable(context);
+    }
+
+    static void commandFromWatch(Context context, String raw) {
+        PlaybackService service = activeInstance;
+        if (service == null) {
+            WearBridge.publishUnavailable(context);
+            return;
+        }
+        service.mainHandler.post(() -> service.runWearCommand(raw));
+    }
     @Override
     public void onCreate() {
         super.onCreate();
@@ -150,6 +172,7 @@ public final class PlaybackService extends MediaLibraryService {
                     lastPlayback.edit().putBoolean("shuffle", player.getShuffleModeEnabled())
                             .putInt("repeat", player.getRepeatMode()).putFloat("volume", player.getVolume()).apply();
                 }
+                scheduleWearPublish();
             }
         });
         Intent openPlayer = new Intent(this, MainActivity.class).setAction(SHOW_PLAYLIST);
@@ -168,6 +191,8 @@ public final class PlaybackService extends MediaLibraryService {
         library.addStatsListener(statsListener);
         getSharedPreferences("music", MODE_PRIVATE).registerOnSharedPreferenceChangeListener(themeListener);
         updateBrowseGroups();
+        activeInstance = this;
+        scheduleWearPublish();
     }
 
     @Override
@@ -177,6 +202,9 @@ public final class PlaybackService extends MediaLibraryService {
 
     @Override
     public void onDestroy() {
+        mainHandler.removeCallbacks(wearPublish);
+        if (activeInstance == this) activeInstance = null;
+        WearBridge.publishUnavailable(this);
         getSharedPreferences("music", MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(themeListener);
         library.removeListener(libraryListener);
         library.removeStatsListener(statsListener);
@@ -234,6 +262,7 @@ public final class PlaybackService extends MediaLibraryService {
         for (AudioLibrary.Playlist list : lists) session.notifyChildrenChanged(LIST_PREFIX + list.id(), list.tracks().size(), null);
         updateBrowseGroups();
         updatePlaybackButtons();
+        scheduleWearPublish();
     }
 
     // 재생 통계(재생 횟수/최근 재생)만 바뀌었을 때는 해당 폴더 두 곳만 알린다.
@@ -241,6 +270,129 @@ public final class PlaybackService extends MediaLibraryService {
         if (session == null) return;
         session.notifyChildrenChanged(RECENT_PLAYED, library.recentlyPlayed().size(), null);
         session.notifyChildrenChanged(TOP_PLAYED, library.mostPlayed().size(), null);
+        scheduleWearPublish();
+    }
+
+    private void scheduleWearPublish() {
+        mainHandler.removeCallbacks(wearPublish);
+        mainHandler.postDelayed(wearPublish, 150);
+    }
+
+    private void pushWearState() {
+        if (player == null) return;
+        try {
+            WearBridge.publish(this, buildWearState());
+        } catch (Exception ignored) {
+        }
+    }
+
+    // Galaxy Watch 앱이 표시할 재생 상태/목록.
+    private JSONObject buildWearState() throws JSONException {
+        JSONObject state = new JSONObject().put("available", true).put("updatedAt", System.currentTimeMillis());
+        JSONArray playlists = new JSONArray();
+        for (AudioLibrary.Playlist playlist : library.playlists()) {
+            if (playlist.tracks().isEmpty()) continue;
+            playlists.put(new JSONObject().put("id", playlist.id()).put("name", playlist.name())
+                    .put("count", playlist.tracks().size()));
+            if (playlists.length() >= 8) break;
+        }
+        state.put("playlists", playlists);
+        MediaItem current = player.getCurrentMediaItem();
+        AudioLibrary.Song song = current == null ? null : library.find(songKey(current.mediaId));
+        if (current != null && song != null) {
+            String id = song.id();
+            boolean saved = false;
+            for (AudioLibrary.Playlist playlist : library.playlists()) {
+                if (CAR_PLAYLIST.equals(playlist.name()) && playlist.tracks().contains(id)) {
+                    saved = true;
+                    break;
+                }
+            }
+            long duration = song.duration() > 0 ? song.duration() : Math.max(0, player.getDuration());
+            long position = Math.max(0, Math.min(player.getCurrentPosition(), duration > 0 ? duration : Long.MAX_VALUE));
+            state.put("track", new JSONObject().put("id", id).put("title", song.title())
+                    .put("artist", artistLabel(song)).put("favorite", library.isFavorite(id))
+                    .put("saved", saved).put("duration", duration));
+            state.put("position", position);
+            state.put("hasPrevious", player.hasPreviousMediaItem());
+            state.put("hasNext", player.hasNextMediaItem());
+        }
+        state.put("playing", player.getPlayWhenReady() && player.getPlaybackState() != Player.STATE_ENDED);
+        state.put("shuffle", player.getShuffleModeEnabled());
+        state.put("repeat", player.getRepeatMode());
+        state.put("queueLength", player.getMediaItemCount());
+        return state;
+    }
+
+    private void runWearCommand(String raw) {
+        if (player == null) return;
+        try {
+            JSONObject command = new JSONObject(raw == null || raw.isEmpty() ? "{}" : raw);
+            String action = command.optString("cmd", "");
+            MediaItem current = player.getCurrentMediaItem();
+            switch (action) {
+                case "toggle" -> {
+                    if (player.getPlayWhenReady() && player.getPlaybackState() != Player.STATE_ENDED) {
+                        player.pause();
+                    } else {
+                        if (player.getPlaybackState() == Player.STATE_ENDED) player.seekToDefaultPosition();
+                        if (player.getPlaybackState() == Player.STATE_IDLE && current != null) player.prepare();
+                        player.play();
+                    }
+                }
+                case "next" -> {
+                    if (player.hasNextMediaItem()) player.seekToNextMediaItem();
+                }
+                case "previous" -> player.seekToPrevious();
+                case "shuffle" -> player.setShuffleModeEnabled(!player.getShuffleModeEnabled());
+                case "repeat" -> player.setRepeatMode(PlaybackUi.nextRepeatMode(player.getRepeatMode()));
+                case "favorite" -> {
+                    if (current != null) {
+                        String id = songKey(current.mediaId);
+                        if (library.find(id) != null) library.toggleFavorite(id);
+                    }
+                }
+                case "car_playlist" -> addToCarPlaylist(current);
+                case "play_scope" -> playWearScope(command.optString("scope", "all"),
+                        command.optBoolean("shuffle", false));
+                default -> { }
+            }
+            scheduleWearPublish();
+        } catch (JSONException ignored) {
+        }
+    }
+
+    private void playWearScope(String scope, boolean shuffle) {
+        List<AudioLibrary.Song> catalog;
+        if (scope == null || scope.isEmpty() || "all".equals(scope)) catalog = library.snapshot();
+        else if ("favorites".equals(scope)) catalog = library.favorites();
+        else if ("recentPlayed".equals(scope)) catalog = library.recentlyPlayed();
+        else if ("topPlayed".equals(scope) || "frequent".equals(scope)) catalog = library.mostPlayed();
+        else if ("recent".equals(scope)) catalog = library.recentlyAdded();
+        else if (scope.startsWith(LIST_PREFIX)) catalog = library.playlistSongs(scope.substring(LIST_PREFIX.length()));
+        else catalog = library.queue(scope);
+        if (catalog.isEmpty()) return;
+        player.setMediaItems(items(catalog, true, ""), 0, C.TIME_UNSET);
+        if (shuffle) player.setShuffleModeEnabled(true);
+        player.prepare();
+        player.play();
+    }
+
+    private boolean addToCarPlaylist(MediaItem current) {
+        if (current == null) return false;
+        String songId = songKey(current.mediaId);
+        if (library.find(songId) == null) return false;
+        String playlistId = null;
+        for (AudioLibrary.Playlist playlist : library.playlists()) {
+            if (CAR_PLAYLIST.equals(playlist.name())) {
+                if (playlist.tracks().contains(songId)) return true;
+                playlistId = playlist.id();
+            }
+        }
+        if (playlistId == null) playlistId = library.savePlaylist("", CAR_PLAYLIST, new JSONArray());
+        if (playlistId == null) return false;
+        library.addToPlaylist(playlistId, songId);
+        return true;
     }
 
     // 태그 수정 등으로 곡의 URI/제목이 바뀌면 아직 재생하지 않은 대기열 항목을 새 정보로 바꾼다.
@@ -404,23 +556,8 @@ public final class PlaybackService extends MediaLibraryService {
                 return Futures.immediateFuture(new SessionResult(SessionResult.RESULT_SUCCESS));
             }
             if (ADD_TO_CAR_PLAYLIST.equals(command)) {
-                String playlistId = null;
-                for (AudioLibrary.Playlist playlist : library.playlists()) {
-                    if (CAR_PLAYLIST.equals(playlist.name())) {
-                        if (playlist.tracks().contains(current.mediaId)) {
-                            return Futures.immediateFuture(new SessionResult(SessionResult.RESULT_SUCCESS));
-                        }
-                        playlistId = playlist.id();
-                    }
-                }
-                if (playlistId == null) {
-                    playlistId = library.savePlaylist("", CAR_PLAYLIST, new JSONArray());
-                }
-                if (playlistId == null) {
-                    return Futures.immediateFuture(new SessionResult(SessionError.ERROR_BAD_VALUE));
-                }
-                library.addToPlaylist(playlistId, current.mediaId);
-                return Futures.immediateFuture(new SessionResult(SessionResult.RESULT_SUCCESS));
+                return Futures.immediateFuture(new SessionResult(addToCarPlaylist(current)
+                        ? SessionResult.RESULT_SUCCESS : SessionError.ERROR_BAD_VALUE));
             }
             if (!library.setFavorite(current.mediaId, ADD_FAVORITE.equals(command))) {
                 return Futures.immediateFuture(new SessionResult(SessionError.ERROR_BAD_VALUE));

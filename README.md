@@ -31,6 +31,14 @@ APK로 직접 설치한 앱이 차량 화면에 표시되지 않으면, 휴대�
 
 앱을 실행하면 이 저장소의 최신 GitHub 릴리스를 자동으로 확인합니다. 새 버전이 있으면 변경 내역을 보여 주고 APK를 자동으로 내려받아 설치 화면을 실행합니다. 설치 자체는 Android 정책상 시스템 설치 확인 화면에서 직접 눌러야 합니다. 처음 한 번은 설정에서 이 앱의 설치 허용을 켜야 할 수 있습니다. **나중에**를 누르면 그 버전은 다시 알리지 않습니다.
 
+## 갤럭시 워치 (Wear OS) 연동
+
+`wear` 모듈은 Galaxy Watch4 이상(Wear OS 3+)용 리모컨 앱입니다. 워치에서 재생/일시정지, 이전·다음 곡, 셔플·반복, 즐겨찾기, 차플리 저장, 빠른 재생(전체 곡·최근 재생·자주 듣는 곡·즐겨찾기·셔플 전체), 플레이리스트 실행을 제어할 수 있습니다. 폰 앱이 Wear Data Layer로 재생 상태를 워치에 공유하고, 워치 명령을 `WearCommandService`가 받아 재생을 제어합니다.
+
+- 폰에는 `YoutubeMusicMate-Android-v*.apk`, 워치에는 `MusicMate-Watch-WearOS-v*.apk`를 각각 설치합니다. (같은 패키지명 `com.murse2000.youtubemusicmate`, 워치는 폰과 다른 기기)
+- 워치 개발자 옵션에서 ADB 디버깅(Wi-Fi)을 켜고 `adb connect <워치 IP>:<포트>` 후 `adb install MusicMate-Watch-WearOS-v*.apk`로 설치합니다. 설치 후 워치 앱 목록에서 **MusicMate**를 실행하세요.
+- 폰에서 재생이 시작된 상태여야 워치 명령이 동작합니다. 폰 앱 서비스가 없으면 워치에 "폰에서 MusicMate를 실행해 주세요"가 표시됩니다.
+
 ## 개발 빌드
 
 JDK 17, Android SDK Platform 36, Node.js 22.12 이상과 npm이 필요합니다. `ANDROID_HOME`을 설정하거나 `local.properties`에 `sdk.dir`을 지정하세요.
@@ -39,17 +47,17 @@ Windows PowerShell에서 이 디렉터리에서 실행합니다.
 
 ```powershell
 npm.cmd --prefix ui ci
-.\gradlew.bat :app:assembleDebug
+.\gradlew.bat :app:assembleDebug :wear:assembleDebug
 ```
 
 macOS 또는 Linux에서는 같은 디렉터리에서 다음 명령을 실행합니다.
 
 ```sh
 npm --prefix ui ci
-sh ./gradlew :app:assembleDebug
+sh ./gradlew :app:assembleDebug :wear:assembleDebug
 ```
 
-결과는 `app/build/outputs/apk/debug/app-debug.apk`입니다. Gradle이 UI를 빌드한 후 해시가 고정된 공식 yt-dlp 릴리스를 패키징합니다. Android Studio에서는 npm 의존성을 설치한 후 이 디렉터리를 프로젝트로 열 수 있습니다.
+폰 결과는 `app/build/outputs/apk/debug/app-debug.apk`, 워치 결과는 `wear/build/outputs/apk/debug/wear-debug.apk`입니다. Gradle이 UI를 빌드한 후 해시가 고정된 공식 yt-dlp 릴리스를 패키징합니다. Android Studio에서는 npm 의존성을 설치한 후 이 디렉터리를 프로젝트로 열 수 있습니다.
 
 ## 사용한 구성 요소
 

@@ -235,6 +235,12 @@ export function SettingsScreen({ state, song }) {
       <CleanupPanel cleanup={cleanup} />
       <ReportPanel report={state.report} />
 
+      <section className="panel watch-panel" aria-labelledby="watch-heading">
+        <h2 id="watch-heading" className="section-label">갤럭시 워치 연동</h2>
+        <p className="theme-hint">Wear OS 워치용 MusicMate 앱을 설치하면 워치에서 재생/일시정지, 이전·다음 곡, 셔플·반복, 즐겨찾기, 차플리 저장, 빠른 재생과 플레이리스트를 바로 실행할 수 있습니다.</p>
+        <p className="theme-hint">Galaxy Watch4 이상(Wear OS)에서 동작하며, 배포된 워치용 APK를 워치에 설치한 뒤 블루투스로 폰과 연결해 사용하세요.</p>
+      </section>
+
       <section className="panel version-panel" aria-labelledby="version-heading">
         <h2 id="version-heading" className="section-label">앱 정보</h2>
         <div className="version-row">
