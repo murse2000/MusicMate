@@ -27,7 +27,12 @@ const MemoSettingsScreen = memo(SettingsScreen, (prev, next) =>
   && prev.state.bgEffect === next.state.bgEffect && prev.state.appVersion === next.state.appVersion
   && prev.state.downloadQuality === next.state.downloadQuality
   && prev.state.normalizeVolume === next.state.normalizeVolume
-  && prev.state.cleanup === next.state.cleanup && prev.state.report === next.state.report);
+  && prev.state.cleanup === next.state.cleanup && prev.state.report === next.state.report
+  && prev.state.autoBackup === next.state.autoBackup && prev.state.lastBackupAt === next.state.lastBackupAt
+  && prev.state.reencodeOutdated === next.state.reencodeOutdated
+  && prev.state.reencode?.running === next.state.reencode?.running
+  && prev.state.reencode?.done === next.state.reencode?.done
+  && prev.state.reencode?.total === next.state.reencode?.total);
 
 function App() {
   const [tab, setTab] = useState('home');

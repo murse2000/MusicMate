@@ -1,6 +1,8 @@
 package com.murse2000.youtubemusicmate.wear;
 
 import android.app.Activity;
+import android.content.ComponentName;
+import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -32,6 +34,8 @@ import com.google.android.gms.wearable.MessageClient;
 import com.google.android.gms.wearable.Node;
 import com.google.android.gms.wearable.NodeClient;
 import com.google.android.gms.wearable.Wearable;
+
+import androidx.wear.remote.interactions.RemoteActivityHelper;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -222,19 +226,37 @@ public final class WearMainActivity extends Activity implements DataClient.OnDat
         }
         byte[] payload = command.toString().getBytes(StandardCharsets.UTF_8);
         nodeClient.getConnectedNodes().addOnSuccessListener(nodes -> {
-            boolean sent = false;
+            if (nodes == null || nodes.isEmpty()) {
+                showStatus("폰이 연결되어 있지 않습니다");
+                return;
+            }
+            if (!available) {
+                // 폰 앱 서비스가 꺼져 있으면 워치에서 폰 앱을 원격 실행하며 명령을 전달한다.
+                launchPhoneApp(nodes.get(0).getId(), command);
+                return;
+            }
             for (Node node : nodes) {
                 messageClient.sendMessage(node.getId(), PATH_COMMAND, payload);
-                sent = true;
             }
-            if (sent) {
-                ticker.postDelayed(() -> {
-                    if (resumed) requestState();
-                }, 350);
-            } else {
-                showStatus("폰이 연결되어 있지 않습니다");
-            }
+            ticker.postDelayed(() -> {
+                if (resumed) requestState();
+            }, 350);
         }).addOnFailureListener(e -> showStatus("폰으로 명령을 보내지 못했습니다"));
+    }
+
+    private void launchPhoneApp(String nodeId, JSONObject command) {
+        try {
+            Intent intent = new Intent("com.murse2000.youtubemusicmate.OPEN_FROM_WATCH");
+            intent.setComponent(new ComponentName("com.murse2000.youtubemusicmate",
+                    "com.murse2000.youtubemusicmate.MainActivity"));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            intent.putExtra("wear_command", command.toString());
+            new RemoteActivityHelper(this).startRemoteActivity(intent, nodeId);
+            showStatus("폰에서 MusicMate를 여는 중…");
+        } catch (RuntimeException e) {
+            showStatus("폰 앱을 열지 못했습니다");
+        }
     }
 
     private void sendSimple(String cmd) {
@@ -272,7 +294,7 @@ public final class WearMainActivity extends Activity implements DataClient.OnDat
 
         if (!available) {
             titleView.setText("폰 연결 대기 중");
-            artistView.setText("폰에서 MusicMate를 실행해 주세요");
+            artistView.setText("빠른 재생을 누르면 폰 앱이 열립니다");
             progressBar.setVisibility(View.GONE);
             timeView.setText("");
             statusView.setText("Galaxy Watch · Wear OS");
@@ -321,7 +343,8 @@ public final class WearMainActivity extends Activity implements DataClient.OnDat
             playPauseButton.setContentDescription(playing ? "일시정지" : "재생");
             statusView.setText("폰과 연결됨");
         }
-        for (Button button : quickButtons) setEnabled(button, available);
+        // 빠른 재생은 폰 앱이 꺼져 있어도 폰 앱을 원격 실행할 수 있어야 하므로 항상 활성화한다.
+        for (Button button : quickButtons) setEnabled(button, true);
         rebuildPlaylists(available ? next.optJSONArray("playlists") : null);
         ticker.removeCallbacks(tick);
         updateProgress();

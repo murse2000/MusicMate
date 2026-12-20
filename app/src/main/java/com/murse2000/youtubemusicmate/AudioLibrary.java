@@ -77,6 +77,8 @@ final class AudioLibrary {
     private final LinkedHashMap<String, Playlist> playlists = new LinkedHashMap<>();
     private final LinkedHashSet<String> favorites = new LinkedHashSet<>();
     private final List<PlayEvent> playLog = new ArrayList<>();
+    // 곡별로 마지막으로 적용한 음질·음량 정규화 서명(예: "192:true").
+    private final Map<String, String> converted = new HashMap<>();
     private final Set<String> removed;
     private final Set<Runnable> listeners = new CopyOnWriteArraySet<>();
     private final Set<Runnable> statsListeners = new CopyOnWriteArraySet<>();
@@ -137,6 +139,16 @@ final class AudioLibrary {
             }
         } catch (JSONException e) {
             Log.w("AudioLibrary", "Could not read the play log", e);
+        }
+        try {
+            JSONObject rows = new JSONObject(preferences.getString("converted", "{}"));
+            java.util.Iterator<String> keys = rows.keys();
+            while (keys.hasNext()) {
+                String key = keys.next();
+                converted.put(key, rows.optString(key, ""));
+            }
+        } catch (JSONException e) {
+            Log.w("AudioLibrary", "Could not read conversion state", e);
         }
         if (deduped) persist();
         scanner.execute(() -> {
@@ -213,6 +225,7 @@ final class AudioLibrary {
         // 재생 통계 변경은 목록 구조 변경이 아니므로 구조 리스너(전체 목록 재전송/폴더 갱신)를
         // 깨우지 않고 통계 전용 리스너에만 알린다.
         persist(false);
+        BackupManager.schedule(context);
         playLog.add(new PlayEvent(id, now, old.duration()));
         long cutoff = now - PLAY_LOG_RETENTION_MS;
         while (!playLog.isEmpty() && (playLog.get(0).at() < cutoff || playLog.size() > MAX_PLAY_LOG)) {
@@ -387,8 +400,42 @@ final class AudioLibrary {
         songs.forEach(updated::putIfAbsent);
         songs.clear();
         songs.putAll(updated);
+        converted.put(id, currentEncodeSignature());
         removed.remove(id);
         persist();
+    }
+
+    private String currentEncodeSignature() {
+        SharedPreferences music = context.getSharedPreferences("music", Context.MODE_PRIVATE);
+        return music.getString("downloadQuality", "vbr") + ":" + music.getBoolean("normalizeVolume", true);
+    }
+
+    synchronized String convertedSignature(String id) { return converted.get(id); }
+
+    synchronized void markConverted(String id, String signature) {
+        if (id == null || signature == null) return;
+        if (signature.equals(converted.put(id, signature))) return;
+        preferences.edit().putString("converted", convertedJson().toString()).apply();
+    }
+
+    synchronized int countOutdated(String signature) {
+        int count = 0;
+        for (Song song : songs.values()) {
+            if (!signature.equals(converted.get(song.id()))) count++;
+        }
+        return count;
+    }
+
+    private JSONObject convertedJson() {
+        JSONObject result = new JSONObject();
+        try {
+            for (Map.Entry<String, String> entry : converted.entrySet()) {
+                result.put(entry.getKey(), entry.getValue());
+            }
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
+        return result;
     }
 
     synchronized void updateTags(String id, String title, String artist, String album, Uri uri) {
@@ -410,6 +457,7 @@ final class AudioLibrary {
 
     synchronized void remove(String id) {
         if (songs.remove(id) == null) return;
+        converted.remove(id);
         removed.add(id);
         favorites.remove(id);
         playlists.replaceAll((key, playlist) -> {
@@ -679,11 +727,13 @@ final class AudioLibrary {
             JSONArray json = new JSONArray();
             for (Song song : songs.values()) json.put(song.toJson(true));
             preferences.edit().putString("songs", json.toString()).putStringSet("removed", new HashSet<>(removed))
-                    .putString("playlists", playlistJson().toString()).putString("favorites", new JSONArray(favorites).toString()).apply();
+                    .putString("playlists", playlistJson().toString()).putString("favorites", new JSONArray(favorites).toString())
+                    .putString("converted", convertedJson().toString()).apply();
         } catch (JSONException e) {
             throw new IllegalStateException(e);
         }
         if (!notifyListeners) return;
+        BackupManager.schedule(context);
         main.post(() -> {
             for (Runnable listener : listeners) listener.run();
         });

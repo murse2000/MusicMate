@@ -23,6 +23,7 @@ import org.json.JSONObject;
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -556,6 +557,118 @@ final class MusicEngine {
         byte[] buffer = new byte[64 * 1024];
         int count;
         while ((count = in.read(buffer)) != -1) out.write(buffer, 0, count);
+    }
+
+    // 이미 받아 둔 MP3를 현재 음질·음량 정규화 설정으로 다시 변환해 같은 자리에 교체한다.
+    Saved reencode(Uri sourceUri, Track track, String lyricsText, Progress progress) throws Exception {
+        initialize();
+        checkCancellation();
+        File work = Files.createTempDirectory(context.getCacheDir().toPath(), "musicmate-reencode-").toFile();
+        try {
+            File input = new File(work, "source.mp3");
+            progress.report(0, "음원을 불러오는 중…");
+            try (InputStream in = context.getContentResolver().openInputStream(sourceUri);
+                 OutputStream out = Files.newOutputStream(input.toPath())) {
+                if (in == null) throw new IOException("파일을 읽을 수 없습니다.");
+                byte[] buffer = new byte[64 * 1024];
+                int count;
+                while ((count = in.read(buffer)) != -1) {
+                    checkCancellation();
+                    out.write(buffer, 0, count);
+                }
+            }
+            checkCancellation();
+            File converted = new File(work, "converted.mp3");
+            convert(input, converted, track.duration(), progress);
+            checkCancellation();
+            progress.report(94, "파일을 저장하는 중…");
+            return republish(converted, sourceUri, track, lyricsText == null ? "" : lyricsText);
+        } finally {
+            File[] files = work.listFiles();
+            if (files != null) for (File file : files) file.delete();
+            work.delete();
+        }
+    }
+
+    private Saved republish(File converted, Uri sourceUri, Track track, String lyricsText) throws Exception {
+        ContentResolver resolver = context.getContentResolver();
+        String scheme = sourceUri.getScheme() == null ? "" : sourceUri.getScheme();
+        if ("file".equals(scheme)) {
+            File target = new File(sourceUri.getPath());
+            try (OutputStream out = new FileOutputStream(target, false)) {
+                writeTagged(converted, out, track, lyricsText);
+            }
+            return new Saved(sourceUri, target.getName(), "다시 변환됨", "");
+        }
+        String authority = sourceUri.getAuthority() == null ? "" : sourceUri.getAuthority();
+        if (authority.contains("media")) {
+            String relativePath = DOWNLOAD_PATH;
+            String name = filename(track);
+            try (Cursor cursor = resolver.query(sourceUri,
+                    new String[] {MediaStore.Downloads.RELATIVE_PATH, MediaStore.Downloads.DISPLAY_NAME},
+                    null, null, null)) {
+                if (cursor != null && cursor.moveToFirst()) {
+                    if (!cursor.isNull(0)) {
+                        String value = cursor.getString(0);
+                        if (value != null && !value.isEmpty()) relativePath = value;
+                    }
+                    if (cursor.getColumnCount() > 1 && !cursor.isNull(1)) {
+                        String value = cursor.getString(1);
+                        if (value != null && !value.isEmpty()) name = value;
+                    }
+                }
+            } catch (RuntimeException ignored) {
+            }
+            String tempName = "mm-reencode-" + System.nanoTime() + ".mp3";
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.Downloads.DISPLAY_NAME, tempName);
+            values.put(MediaStore.Downloads.MIME_TYPE, "audio/mpeg");
+            values.put(MediaStore.Downloads.RELATIVE_PATH, relativePath);
+            values.put(MediaStore.Downloads.IS_PENDING, 1);
+            Uri created = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+            if (created == null) throw new IOException("새 파일을 만들지 못했습니다.");
+            boolean committed = false;
+            try {
+                try (OutputStream out = resolver.openOutputStream(created, "w")) {
+                    if (out == null) throw new IOException("새 파일을 열지 못했습니다.");
+                    writeTagged(converted, out, track, lyricsText);
+                }
+                ContentValues done = new ContentValues();
+                done.put(MediaStore.Downloads.IS_PENDING, 0);
+                if (resolver.update(created, done, null, null) != 1) throw new IOException("MP3 저장을 완료하지 못했습니다.");
+                committed = true;
+            } finally {
+                if (!committed) {
+                    try {
+                        resolver.delete(created, null, null);
+                    } catch (RuntimeException ignored) {
+                    }
+                }
+            }
+            resolver.delete(sourceUri, null, null);
+            try {
+                ContentValues rename = new ContentValues();
+                rename.put(MediaStore.Downloads.DISPLAY_NAME, name);
+                resolver.update(created, rename, null, null);
+            } catch (RuntimeException ignored) {
+            }
+            return new Saved(created, name, "다시 변환됨", "");
+        }
+        // SAF 문서 등: 재생 중이 아닌 곡만 이 경로로 들어온다(호출자가 현재 곡 제외).
+        try (OutputStream out = resolver.openOutputStream(sourceUri, "wt")) {
+            if (out == null) throw new IOException("파일을 열지 못했습니다.");
+            writeTagged(converted, out, track, lyricsText);
+        }
+        return new Saved(sourceUri, filename(track), "다시 변환됨", "");
+    }
+
+    private static void writeTagged(File converted, OutputStream out, Track track, String lyricsText) throws IOException {
+        Id3Tag.write(out, track, lyricsText);
+        try (InputStream in = Files.newInputStream(converted.toPath())) {
+            byte[] buffer = new byte[64 * 1024];
+            int count;
+            while ((count = in.read(buffer)) != -1) out.write(buffer, 0, count);
+        }
     }
 
     boolean deleteFile(Uri uri) {

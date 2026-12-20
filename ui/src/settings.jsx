@@ -170,6 +170,9 @@ export function SettingsScreen({ state, song }) {
   useEffect(() => { send('loadReport'); }, []);
   const selected = AA_THEMES.find(theme => theme.key === state.aaTheme) || AA_THEMES[0];
   const cleanup = state.cleanup && typeof state.cleanup === 'object' ? state.cleanup : {};
+  const reencode = state.reencode && typeof state.reencode === 'object' ? state.reencode : {};
+  const outdated = state.reencodeOutdated || 0;
+  const lastBackup = state.lastBackupAt > 0 ? new Date(state.lastBackupAt).toLocaleString('ko-KR') : '아직 없음';
   return (
     <section aria-label="설정">
       <section className="panel theme-panel" aria-labelledby="theme-heading">
@@ -230,6 +233,39 @@ export function SettingsScreen({ state, song }) {
             <Volume2 size={14} aria-hidden="true" /> {state.normalizeVolume ? '켜짐' : '꺼짐'}
           </button>
         </div>
+        <h3 className="theme-sub">기존 곡 일괄 변환</h3>
+        <p className="theme-hint">이미 받아 둔 곡에 현재 음질과 음량 정규화를 다시 적용합니다. 재생 중인 곡은 건너뛰며, 나중에 다시 실행하면 변환됩니다.</p>
+        {reencode.running ? (
+          <div className="bulk-lyrics">
+            <progress aria-label="일괄 변환 진행률" max={reencode.total || 1} value={reencode.done} />
+            <span>{reencode.done}/{reencode.total}곡 변환 중…</span>
+            <button type="button" className="text-button" onClick={() => send('cancelReencode')}>중지</button>
+          </div>
+        ) : (
+          <div className="effect-chips">
+            <button type="button" className="effect-chip" disabled={outdated === 0}
+              onClick={() => send('reencodeLibrary')}>
+              <RefreshCw size={14} aria-hidden="true" /> 기존 곡 일괄 변환 ({outdated}곡)
+            </button>
+          </div>
+        )}
+        {!reencode.running && outdated === 0 && <p className="theme-hint">모든 곡에 현재 설정이 적용되어 있습니다.</p>}
+      </section>
+
+      <section className="panel backup-panel" aria-labelledby="backup-heading">
+        <h2 id="backup-heading" className="section-label">자동 백업</h2>
+        <p className="theme-hint">라이브러리가 바뀐 뒤 약 1분 뒤 자동으로 JSON 백업을 만들어 Downloads/YoutubeMusicMate/backups에 최근 5개까지 보관합니다.</p>
+        <div className="effect-chips">
+          <button type="button" className={`effect-chip ${state.autoBackup ? 'selected' : ''}`}
+            aria-pressed={Boolean(state.autoBackup)}
+            onClick={() => send('setAutoBackup', { value: !state.autoBackup })}>
+            자동 백업 {state.autoBackup ? '켜짐' : '꺼짐'}
+          </button>
+        </div>
+        <button type="button" className="text-button backup-now" onClick={() => send('backupNow')}>
+          지금 백업
+        </button>
+        <p className="theme-hint">마지막 백업: {lastBackup}</p>
       </section>
 
       <CleanupPanel cleanup={cleanup} />
@@ -237,7 +273,7 @@ export function SettingsScreen({ state, song }) {
 
       <section className="panel watch-panel" aria-labelledby="watch-heading">
         <h2 id="watch-heading" className="section-label">갤럭시 워치 연동</h2>
-        <p className="theme-hint">Wear OS 워치용 MusicMate 앱을 설치하면 워치에서 재생/일시정지, 이전·다음 곡, 셔플·반복, 즐겨찾기, 차플리 저장, 빠른 재생과 플레이리스트를 바로 실행할 수 있습니다.</p>
+        <p className="theme-hint">Wear OS 워치용 MusicMate 앱을 설치하면 워치에서 재생/일시정지, 이전·다음 곡, 셔플·반복, 즐겨찾기, 차플리 저장, 빠른 재생과 플레이리스트를 바로 실행할 수 있습니다. 빠른 재생을 누르면 폰 앱이 꺼져 있을 때 자동으로 폰 앱을 엽니다.</p>
         <p className="theme-hint">Galaxy Watch4 이상(Wear OS)에서 동작하며, 배포된 워치용 APK를 워치에 설치한 뒤 블루투스로 폰과 연결해 사용하세요.</p>
       </section>
 

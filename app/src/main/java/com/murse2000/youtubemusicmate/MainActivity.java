@@ -150,6 +150,13 @@ public final class MainActivity extends Activity {
     }
 
     private void handleIntent(Intent intent) {
+        if (intent == null) return;
+        String wearCommand = intent.getStringExtra("wear_command");
+        if (wearCommand != null && !wearCommand.isEmpty()) {
+            // 워치가 폰 앱을 깨우며 전달한 명령. 서비스가 곧 시작되면 대기열에 저장됐다가 실행된다.
+            selectTab("home");
+            PlaybackService.commandFromWatch(getApplicationContext(), wearCommand);
+        }
         if (Intent.ACTION_SEND.equals(intent.getAction())) {
             selectTab("download");
             session.receiveLink(intent.getCharSequenceExtra(Intent.EXTRA_TEXT));
@@ -454,6 +461,10 @@ public final class MainActivity extends Activity {
                         case "setBgEffect" -> session.setBgEffect(data.optString("effect"));
                         case "setDownloadQuality" -> session.setDownloadQuality(data.optString("value"));
                         case "setNormalizeVolume" -> session.setNormalizeVolume(data.optBoolean("value", true));
+                        case "setAutoBackup" -> session.setAutoBackup(data.optBoolean("value", true));
+                        case "backupNow" -> session.backupNow();
+                        case "reencodeLibrary" -> session.reencodeLibrary();
+                        case "cancelReencode" -> session.cancelReencode();
                         case "scanCleanup" -> session.scanCleanup();
                         case "cleanupRemoveMissing" -> session.cleanupRemoveMissing();
                         case "cleanupImportUntracked" -> session.cleanupImportUntracked();

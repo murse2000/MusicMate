@@ -54,6 +54,13 @@ final class MusicSession {
     private int progress = -1;
     private volatile JSONObject cleanup = new JSONObject();
     private volatile JSONObject report;
+    private volatile boolean reencodeRunning;
+    private volatile boolean reencodeCancel;
+    private volatile int reencodeDone;
+    private volatile int reencodeTotal;
+    private volatile int reencodeApplied;
+    private volatile int reencodeFailed;
+    private volatile Thread reencodeThread;
 
     private MusicSession(Context context) {
         this.context = context;
@@ -103,6 +110,13 @@ final class MusicSession {
                     .put("bgEffect", preferences.getString("bgEffect", "none"))
                     .put("downloadQuality", preferences.getString("downloadQuality", "vbr"))
                     .put("normalizeVolume", preferences.getBoolean("normalizeVolume", true))
+                    .put("autoBackup", preferences.getBoolean("autoBackup", true))
+                    .put("lastBackupAt", preferences.getLong("lastAutoBackupAt", 0))
+                    .put("reencodeOutdated", AudioLibrary.get(context).countOutdated(currentEncodeSignature()))
+                    .put("reencode", new JSONObject()
+                            .put("running", reencodeRunning).put("done", reencodeDone)
+                            .put("total", reencodeTotal).put("applied", reencodeApplied)
+                            .put("failed", reencodeFailed))
                     .put("cleanup", cleanup)
                     .put("report", report == null ? JSONObject.NULL : report)
                     .put("appVersion", BuildConfig.VERSION_NAME)
@@ -195,6 +209,109 @@ final class MusicSession {
     void setNormalizeVolume(boolean enabled) {
         preferences.edit().putBoolean("normalizeVolume", enabled).apply();
         refresh();
+    }
+
+    private String currentEncodeSignature() {
+        return preferences.getString("downloadQuality", "vbr") + ":" + preferences.getBoolean("normalizeVolume", true);
+    }
+
+    void setAutoBackup(boolean enabled) {
+        preferences.edit().putBoolean("autoBackup", enabled).apply();
+        if (enabled) BackupManager.schedule(context);
+        else BackupManager.cancelPending();
+        refresh();
+    }
+
+    void backupNow() {
+        Thread thread = new Thread(() -> {
+            try {
+                String name = BackupManager.createBackup(context);
+                toast("백업을 저장했습니다: " + name);
+            } catch (Exception e) {
+                Log.w("YoutubeMusicMate", "Backup failed", e);
+                toast("백업을 만들지 못했습니다.");
+            }
+            main.post(this::refresh);
+        }, "musicmate-backup-now");
+        thread.start();
+    }
+
+    // 기존 라이브러리 곡을 현재 음질·음량 정규화 설정으로 다시 변환한다.
+    void reencodeLibrary() {
+        if (reencodeRunning) return;
+        final String signature = currentEncodeSignature();
+        final AudioLibrary library = AudioLibrary.get(context);
+        java.util.List<AudioLibrary.Song> targets = new java.util.ArrayList<>();
+        for (AudioLibrary.Song song : library.snapshot()) {
+            if (!signature.equals(library.convertedSignature(song.id()))) targets.add(song);
+        }
+        if (targets.isEmpty()) {
+            toast("모든 곡에 현재 음질·음량 설정이 이미 적용되어 있습니다.");
+            return;
+        }
+        reencodeRunning = true;
+        reencodeCancel = false;
+        reencodeDone = 0;
+        reencodeTotal = targets.size();
+        reencodeApplied = 0;
+        reencodeFailed = 0;
+        refresh();
+        Thread thread = new Thread(() -> {
+            TrackDetails details = new TrackDetails(context);
+            int applied = 0;
+            int failed = 0;
+            int skipped = 0;
+            try {
+                for (AudioLibrary.Song song : targets) {
+                    if (reencodeCancel) break;
+                    if (song.id().equals(PlaybackService.currentSongId())) {
+                        skipped++;
+                        reencodeDone++;
+                        main.post(this::refresh);
+                        continue;
+                    }
+                    try {
+                        byte[] cover = details.artwork(song);
+                        String lyrics = details.lyrics(song.uri());
+                        MusicEngine.Track track = new MusicEngine.Track(song.uri().toString(),
+                                song.title(), song.artist(), song.album(),
+                                (int) Math.max(0, song.duration() / 1000),
+                                cover.length == 0 ? null : cover, "");
+                        MusicEngine.Saved saved = engine.reencode(song.uri(), track, lyrics, (percent, stage) -> { });
+                        library.updateTags(song.id(), song.title(), song.artist(), song.album(),
+                                saved.uri(), song.lyrics(), song.synced());
+                        library.markConverted(song.id(), signature);
+                        applied++;
+                        reencodeApplied = applied;
+                    } catch (Exception e) {
+                        if (reencodeCancel) break;
+                        failed++;
+                        reencodeFailed = failed;
+                        Log.w("YoutubeMusicMate", "Re-encode failed", e);
+                    }
+                    reencodeDone++;
+                    main.post(this::refresh);
+                }
+            } finally {
+                reencodeRunning = false;
+                reencodeThread = null;
+                Thread.interrupted();
+            }
+            main.post(this::refresh);
+            String summary = reencodeCancel ? "일괄 변환을 멈췄습니다: " + applied + "곡 변환"
+                    : "일괄 변환 완료: " + applied + "곡 변환"
+                            + (failed > 0 ? ", " + failed + "곡 실패" : "")
+                            + (skipped > 0 ? ", 재생 중 " + skipped + "곡 건너뜀" : "");
+            toast(summary);
+        }, "musicmate-reencode-library");
+        reencodeThread = thread;
+        thread.start();
+    }
+
+    void cancelReencode() {
+        reencodeCancel = true;
+        Thread thread = reencodeThread;
+        if (thread != null) thread.interrupt();
     }
 
     void scanCleanup() {

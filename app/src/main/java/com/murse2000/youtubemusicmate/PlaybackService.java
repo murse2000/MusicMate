@@ -118,6 +118,8 @@ public final class PlaybackService extends MediaLibraryService {
     // 현재 재생 중인(일시정지 포함) 곡 id. 이 곡은 파일을 다시 쓰는 태그 수정/가사 적용을 피한다.
     private static volatile String activeSongId = "";
     private static volatile PlaybackService activeInstance;
+    private static volatile String pendingWearCommand = "";
+    private static volatile long pendingWearCommandAt = 0;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Runnable wearPublish = this::pushWearState;
 
@@ -131,11 +133,16 @@ public final class PlaybackService extends MediaLibraryService {
 
     static void commandFromWatch(Context context, String raw) {
         PlaybackService service = activeInstance;
-        if (service == null) {
-            WearBridge.publishUnavailable(context);
+        if (service != null && service.player != null) {
+            service.mainHandler.post(() -> service.runWearCommand(raw));
             return;
         }
-        service.mainHandler.post(() -> service.runWearCommand(raw));
+        // 서비스가 아직 없으면(워치가 폰 앱을 막 깨운 경우 등) 잠시 보관했다가 onCreate에서 실행한다.
+        if (raw != null && !raw.isEmpty()) {
+            pendingWearCommand = raw;
+            pendingWearCommandAt = android.os.SystemClock.elapsedRealtime();
+        }
+        WearBridge.publishUnavailable(context);
     }
     @Override
     public void onCreate() {
@@ -192,6 +199,12 @@ public final class PlaybackService extends MediaLibraryService {
         getSharedPreferences("music", MODE_PRIVATE).registerOnSharedPreferenceChangeListener(themeListener);
         updateBrowseGroups();
         activeInstance = this;
+        String pending = pendingWearCommand;
+        long pendingAge = android.os.SystemClock.elapsedRealtime() - pendingWearCommandAt;
+        pendingWearCommand = "";
+        if (!pending.isEmpty() && pendingAge < 60_000) {
+            mainHandler.post(() -> runWearCommand(pending));
+        }
         scheduleWearPublish();
     }
 
