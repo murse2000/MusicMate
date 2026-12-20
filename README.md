@@ -35,7 +35,7 @@ APK로 직접 설치한 앱이 차량 화면에 표시되지 않으면, 휴대�
 
 `wear` 모듈은 Galaxy Watch4 이상(Wear OS 3+)용 리모컨 앱입니다. 워치에서 재생/일시정지, 이전·다음 곡, 셔플·반복, 즐겨찾기, 차플리 저장, 빠른 재생(전체 곡·최근 재생·자주 듣는 곡·즐겨찾기·셔플 전체), 플레이리스트 실행을 제어할 수 있습니다. 폰 앱이 Wear Data Layer로 재생 상태를 워치에 공유하고, 워치 명령을 `WearCommandService`가 받아 재생을 제어합니다.
 
-- 폰에는 `YoutubeMusicMate-Android-v*.apk`, 워치에는 `MusicMate-Watch-WearOS-v*.apk`를 각각 설치합니다. (같은 패키지명 `com.murse2000.youtubemusicmate`, 워치는 폰과 다른 기기)
+- 폰에는 최신 릴리스의 `YoutubeMusicMate-Android-v*.apk`, 워치에는 별도 사전 릴리스(`watch-v*` 태그)의 `MusicMate-Watch-WearOS-v*.apk`를 각각 설치합니다. (같은 패키지명 `com.murse2000.youtubemusicmate`, 워치는 폰과 다른 기기)
 - 워치 개발자 옵션에서 ADB 디버깅(Wi-Fi)을 켜고 `adb connect <워치 IP>:<포트>` 후 `adb install MusicMate-Watch-WearOS-v*.apk`로 설치합니다. 설치 후 워치 앱 목록에서 **MusicMate**를 실행하세요.
 - 폰에서 재생이 시작된 상태여야 워치 명령이 동작합니다. 폰 앱 서비스가 없으면 워치에 "폰에서 MusicMate를 실행해 주세요"가 표시됩니다.
 
