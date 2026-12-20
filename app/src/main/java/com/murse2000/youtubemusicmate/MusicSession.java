@@ -64,6 +64,15 @@ final class MusicSession {
     private volatile JSONObject storage = new JSONObject();
     private volatile java.util.List<String> storageShrinkIds = java.util.Collections.emptyList();
     private volatile boolean storageScanning;
+    private volatile boolean coverFillRunning;
+    private volatile boolean coverFillCancel;
+    private volatile int coverFillDone;
+    private volatile int coverFillTotal;
+    private volatile int coverFillApplied;
+    private volatile int coverFillFailed;
+    private volatile JSONObject migration = new JSONObject();
+    private volatile boolean migrating;
+    private volatile boolean migrateCancel;
 
     private MusicSession(Context context) {
         this.context = context;
@@ -74,6 +83,7 @@ final class MusicSession {
         folderName = preferences.getString("folderName", DEFAULT_FOLDER);
         lyricsFailed = loadLyricsFailed();
         DownloadQueue.get(context).addListener(() -> main.post(this::handleQueueChanged));
+        CloudBackup.setListener(() -> main.post(this::refresh));
     }
 
     private void handleQueueChanged() {
@@ -122,6 +132,23 @@ final class MusicSession {
                             .put("failed", reencodeFailed))
                     .put("cleanup", cleanup)
                     .put("storage", storage)
+                    .put("wifiOnlyDownloads", DownloadQueue.get(context).isWifiOnly())
+                    .put("downloadPaused", DownloadQueue.get(context).isPaused())
+                    .put("downloadBlocked", DownloadQueue.get(context).blockState())
+                    .put("lyricsOffsetMs", preferences.getInt("lyricsOffsetMs", 0))
+                    .put("equalizerPreset", preferences.getString("equalizerPreset", "flat"))
+                    .put("coverFill", new JSONObject()
+                            .put("running", coverFillRunning).put("done", coverFillDone)
+                            .put("total", coverFillTotal).put("applied", coverFillApplied)
+                            .put("failed", coverFillFailed))
+                    .put("migration", migration)
+                    .put("cloudBackupEnabled", preferences.getBoolean("cloudBackupEnabled", false))
+                    .put("webdavUrl", preferences.getString("webdavUrl", ""))
+                    .put("webdavUser", preferences.getString("webdavUser", ""))
+                    .put("hasWebdavPassword", CloudBackup.hasPassword(context))
+                    .put("lastCloudBackupAt", preferences.getLong("lastCloudBackupAt", 0))
+                    .put("lastCloudBackupOk", preferences.getBoolean("lastCloudBackupOk", false))
+                    .put("lastCloudBackupStatus", preferences.getString("lastCloudBackupStatus", ""))
                     .put("sleepTimer", PlaybackService.sleepInfo())
                     .put("report", report == null ? JSONObject.NULL : report)
                     .put("appVersion", BuildConfig.VERSION_NAME)
@@ -349,8 +376,75 @@ final class MusicSession {
         if (thread != null) thread.interrupt();
     }
 
+    private static final java.util.Set<String> EQ_PRESETS =
+            new java.util.HashSet<>(java.util.Arrays.asList("flat", "bass", "vocal", "rock"));
+
+    void setEqualizerPreset(String preset) {
+        if (preset == null || !EQ_PRESETS.contains(preset)) return;
+        preferences.edit().putString("equalizerPreset", preset).apply();
+        refresh();
+    }
+
+    void changeLyricsOffset(int delta) {
+        int current = preferences.getInt("lyricsOffsetMs", 0);
+        int next = Math.max(-5000, Math.min(5000, current + delta));
+        preferences.edit().putInt("lyricsOffsetMs", next).apply();
+        refresh();
+    }
+
+    void setLyricsOffset(int value) {
+        int next = Math.max(-5000, Math.min(5000, value));
+        preferences.edit().putInt("lyricsOffsetMs", next).apply();
+        refresh();
+    }
+
+    void setWifiOnlyDownloads(boolean value) {
+        DownloadQueue.get(context).setWifiOnly(value);
+        refresh();
+    }
+
+    void pauseDownloads(boolean paused) {
+        DownloadQueue.get(context).setPaused(paused);
+        refresh();
+    }
+
+    void moveDownload(String id, int direction) {
+        DownloadQueue.get(context).movePending(id, direction);
+        refresh();
+    }
+
+    void retryDownload(String id) {
+        DownloadQueue.get(context).retryFailed(id);
+        refresh();
+    }
+
+    void saveCloudBackup(JSONObject data) {
+        CloudBackup.saveConfig(context, data.optString("url", ""), data.optString("user", ""),
+                data.optString("password", ""), data.optBoolean("enabled", false));
+        refresh();
+    }
+
+    JSONObject importM3uSync(String text, String fallbackName) {
+        return AudioLibrary.get(context).importM3u(text, fallbackName);
+    }
+
     void setSleepTimer(int minutes) {
-        if (minutes > 0) {
+        try {
+            setSleepTimer(new JSONObject().put("minutes", minutes));
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    void setSleepTimer(JSONObject data) {
+        boolean stopAfterSong = data.optBoolean("stopAfterSong", false);
+        int minutes = data.optInt("minutes", 0);
+        if (stopAfterSong) {
+            if (!PlaybackService.setSleepAfterSong()) {
+                toast("음악을 재생한 뒤 취침 타이머를 설정할 수 있습니다.");
+                return;
+            }
+        } else if (minutes > 0) {
             if (!PlaybackService.setSleepTimer(minutes)) {
                 toast("음악을 재생한 뒤 취침 타이머를 설정할 수 있습니다.");
                 return;
@@ -359,6 +453,331 @@ final class MusicSession {
             PlaybackService.cancelSleepTimer();
         }
         refresh();
+    }
+
+    void fillMissingCovers() {
+        if (coverFillRunning) return;
+        coverFillRunning = true;
+        coverFillCancel = false;
+        coverFillDone = 0;
+        coverFillTotal = 0;
+        coverFillApplied = 0;
+        coverFillFailed = 0;
+        refresh();
+        Thread thread = new Thread(() -> {
+            AudioLibrary library = AudioLibrary.get(context);
+            TrackDetails details = new TrackDetails(context);
+            java.util.List<AudioLibrary.Song> songs = library.snapshot();
+            coverFillTotal = songs.size();
+            main.post(this::refresh);
+            int applied = 0;
+            int failed = 0;
+            try {
+                for (AudioLibrary.Song song : songs) {
+                    if (coverFillCancel) break;
+                    if (song.id().equals(PlaybackService.currentSongId())) {
+                        coverFillDone++;
+                        main.post(this::refresh);
+                        continue;
+                    }
+                    if (details.artwork(song).length == 0) {
+                        byte[] cover = CoverFetcher.fetch(song.title(), song.artist(), song.album());
+                        if (cover != null) {
+                            try {
+                                if (song.id().equals(PlaybackService.currentSongId())) {
+                                    coverFillDone++;
+                                    main.post(this::refresh);
+                                    continue;
+                                }
+                                String lyrics = details.lyrics(song.uri());
+                                MusicEngine.Track track = new MusicEngine.Track(song.uri().toString(),
+                                        song.title(), song.artist(), song.album(),
+                                        (int) Math.max(0, song.duration() / 1000), cover, "");
+                                Uri newUri = engine.retag(song.uri(), track, lyrics, cover);
+                                library.updateTags(song.id(), song.title(), song.artist(), song.album(),
+                                        newUri, song.lyrics(), song.synced());
+                                TrackDetails.invalidateSong(song.id());
+                                applied++;
+                                coverFillApplied = applied;
+                            } catch (Exception e) {
+                                failed++;
+                                coverFillFailed = failed;
+                                Log.w("YoutubeMusicMate", "Cover fill failed", e);
+                            }
+                        }
+                    }
+                    coverFillDone++;
+                    main.post(this::refresh);
+                }
+            } finally {
+                coverFillRunning = false;
+                Thread.interrupted();
+            }
+            final int finishedApplied = applied;
+            final int finishedFailed = failed;
+            main.post(() -> {
+                refresh();
+                toast("앨범아트 보완 완료: " + finishedApplied + "곡 추가"
+                        + (finishedFailed > 0 ? ", " + finishedFailed + "곡 실패" : ""));
+            });
+        }, "musicmate-cover-fill");
+        thread.start();
+    }
+
+    void cancelCoverFill() {
+        coverFillCancel = true;
+    }
+
+    void updateCover(String id, byte[] jpeg) {
+        AudioLibrary.Song song = AudioLibrary.get(context).find(id);
+        if (song == null || jpeg == null || jpeg.length == 0) return;
+        if (id.equals(PlaybackService.currentSongId())) {
+            toast("재생 중인 곡은 다른 곡으로 넘긴 뒤 커버를 변경해 주세요.");
+            return;
+        }
+        Thread thread = new Thread(() -> {
+            try {
+                AudioLibrary library = AudioLibrary.get(context);
+                if (id.equals(PlaybackService.currentSongId())) {
+                    toast("재생 중인 곡은 다른 곡으로 넘긴 뒤 커버를 변경해 주세요.");
+                    return;
+                }
+                TrackDetails details = new TrackDetails(context);
+                String lyrics = details.lyrics(song.uri());
+                MusicEngine.Track track = new MusicEngine.Track(song.uri().toString(), song.title(),
+                        song.artist(), song.album(), (int) Math.max(0, song.duration() / 1000), jpeg, "");
+                Uri newUri = engine.retag(song.uri(), track, lyrics, jpeg);
+                library.updateTags(id, song.title(), song.artist(), song.album(), newUri,
+                        song.lyrics(), song.synced());
+                TrackDetails.invalidateSong(id);
+                toast("커버를 변경했습니다.");
+            } catch (Exception e) {
+                Log.w("YoutubeMusicMate", "Cover update failed", e);
+                toast(MusicEngine.describe(e));
+            }
+            main.post(this::refresh);
+        }, "musicmate-cover-update");
+        thread.start();
+    }
+
+    void updateCoverFromUri(String id, Uri uri) {
+        Thread thread = new Thread(() -> {
+            byte[] prepared = CoverFetcher.prepare(context, uri);
+            if (prepared == null) {
+                toast("이미지를 읽을 수 없습니다.");
+                return;
+            }
+            main.post(() -> updateCover(id, prepared));
+        }, "musicmate-cover-load");
+        thread.start();
+    }
+
+    private void setMigration(int done, int total, int applied, int failed, String message) {
+        try {
+            migration = new JSONObject().put("running", true).put("done", done).put("total", total)
+                    .put("applied", applied).put("failed", failed).put("message", message);
+        } catch (JSONException ignored) { }
+    }
+
+    void migrateToFolder(Uri selected, int flags) {
+        if (migrating) {
+            toast("이미 폴더 이전이 진행 중입니다.");
+            return;
+        }
+        if (job != null) {
+            toast("다른 작업이 끝난 뒤 다시 시도해 주세요.");
+            return;
+        }
+        String name = DEFAULT_FOLDER;
+        DocumentFile targetTree = null;
+        if (selected != null) {
+            try {
+                DocumentFile directory = DocumentFile.fromTreeUri(context, selected);
+                if (directory == null || !directory.exists() || !directory.canWrite()) {
+                    toast("선택한 폴더에는 파일을 저장할 수 없습니다.");
+                    return;
+                }
+                int grants = flags & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                context.getContentResolver().takePersistableUriPermission(selected, grants);
+                name = directory.getName() == null ? "선택한 폴더" : directory.getName();
+                targetTree = directory;
+            } catch (SecurityException | IllegalArgumentException e) {
+                toast("폴더에 접근할 권한을 받을 수 없습니다.");
+                return;
+            }
+        }
+        final Uri targetFolder = selected;
+        final DocumentFile targetDirectory = targetTree;
+        final String targetName = name;
+        AudioLibrary library = AudioLibrary.get(context);
+        java.util.List<AudioLibrary.Song> songs = library.snapshot();
+        int remaining = 0;
+        for (AudioLibrary.Song song : songs) {
+            if (!isInTargetFolder(song.uri(), targetFolder)) remaining++;
+        }
+        if (remaining == 0) {
+            folder = targetFolder;
+            folderName = targetName;
+            preferences.edit().putString("folder", folder == null ? "" : folder.toString())
+                    .putString("folderName", folderName).apply();
+            refresh();
+            toast("이미 모든 곡이 이 폴더에 있습니다.");
+            return;
+        }
+        migrating = true;
+        migrateCancel = false;
+        setMigration(0, songs.size(), 0, 0, "폴더를 준비하는 중…");
+        refresh();
+        Thread thread = new Thread(() -> {
+            int applied = 0;
+            int failed = 0;
+            int skipped = 0;
+            int done = 0;
+            try {
+                for (AudioLibrary.Song song : songs) {
+                    if (migrateCancel) break;
+                    if (isInTargetFolder(song.uri(), targetFolder)) {
+                        done++;
+                        setMigration(done, songs.size(), applied, failed, "폴더로 이동하는 중…");
+                        main.post(this::refresh);
+                        continue;
+                    }
+                    if (song.id().equals(PlaybackService.currentSongId())) {
+                        skipped++;
+                        done++;
+                        setMigration(done, songs.size(), applied, failed, "재생 중인 곡 건너뜀");
+                        main.post(this::refresh);
+                        continue;
+                    }
+                    try {
+                        String display = displayNameOf(song.uri());
+                        if (display.isEmpty()) {
+                            String base = (song.artist().isEmpty() ? song.title() : song.artist() + " - " + song.title());
+                            display = base.replaceAll("[<>:\"/\\\\|?*\\p{Cntrl}]", "_").trim() + ".mp3";
+                        }
+                        Uri newUri = copyIntoFolder(song.uri(), display, targetFolder, targetDirectory);
+                        library.updateTags(song.id(), song.title(), song.artist(), song.album(), newUri,
+                                song.lyrics(), song.synced());
+                        engine.deleteFile(song.uri());
+                        TrackDetails.invalidateSong(song.id());
+                        applied++;
+                    } catch (Exception e) {
+                        failed++;
+                        Log.w("YoutubeMusicMate", "Folder migration failed", e);
+                    }
+                    done++;
+                    setMigration(done, songs.size(), applied, failed, "폴더로 이동하는 중…");
+                    main.post(this::refresh);
+                }
+                folder = targetFolder;
+                folderName = targetName;
+                preferences.edit().putString("folder", folder == null ? "" : folder.toString())
+                        .putString("folderName", folderName).apply();
+            } finally {
+                migrating = false;
+                Thread.interrupted();
+            }
+            try {
+                migration = new JSONObject().put("running", false).put("done", done).put("total", songs.size())
+                        .put("applied", applied).put("failed", failed).put("skipped", skipped)
+                        .put("message", "폴더 이전 완료");
+            } catch (JSONException ignored) { }
+            final String summary = "저장 폴더를 \"" + targetName + "\"으로 변경했습니다: " + applied + "곡 이동"
+                    + (skipped > 0 ? ", 재생 중 " + skipped + "곡 제외" : "")
+                    + (failed > 0 ? ", " + failed + "곡 실패" : "");
+            main.post(() -> {
+                refresh();
+                toast(summary);
+                if (storage.optBoolean("scanned")) scanStorage();
+            });
+        }, "musicmate-folder-migrate");
+        thread.start();
+    }
+
+    void cancelMigration() {
+        migrateCancel = true;
+    }
+
+    private boolean isInTargetFolder(Uri songUri, Uri targetFolder) {
+        try {
+            if (targetFolder == null) {
+                try (android.database.Cursor cursor = context.getContentResolver().query(songUri,
+                        new String[] {android.provider.MediaStore.Downloads.RELATIVE_PATH}, null, null, null)) {
+                    if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) {
+                        String path = cursor.getString(0);
+                        return path != null && path.startsWith(android.os.Environment.DIRECTORY_DOWNLOADS
+                                + "/YoutubeMusicMate/");
+                    }
+                } catch (RuntimeException ignored) { }
+                return false;
+            }
+            String song = songUri.toString();
+            String target = targetFolder.toString();
+            return song.equals(target) || song.startsWith(target + "/");
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    private String displayNameOf(Uri uri) {
+        try (android.database.Cursor cursor = context.getContentResolver().query(uri,
+                new String[] {android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) {
+                String name = cursor.getString(0);
+                if (name != null) return name;
+            }
+        } catch (RuntimeException ignored) { }
+        return "";
+    }
+
+    private Uri copyIntoFolder(Uri source, String displayName, Uri targetFolder, DocumentFile targetTree)
+            throws java.io.IOException {
+        android.content.ContentResolver resolver = context.getContentResolver();
+        if (targetFolder == null) {
+            android.content.ContentValues values = new android.content.ContentValues();
+            values.put(android.provider.MediaStore.Downloads.DISPLAY_NAME, displayName);
+            values.put(android.provider.MediaStore.Downloads.MIME_TYPE, "audio/mpeg");
+            values.put(android.provider.MediaStore.Downloads.RELATIVE_PATH,
+                    android.os.Environment.DIRECTORY_DOWNLOADS + "/YoutubeMusicMate/");
+            values.put(android.provider.MediaStore.Downloads.IS_PENDING, 1);
+            Uri created = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+            if (created == null) throw new java.io.IOException("새 파일을 만들지 못했습니다.");
+            boolean ok = false;
+            try (java.io.InputStream in = resolver.openInputStream(source);
+                 java.io.OutputStream out = resolver.openOutputStream(created, "w")) {
+                if (in == null || out == null) throw new java.io.IOException("파일을 열지 못했습니다.");
+                byte[] buffer = new byte[64 * 1024];
+                int count;
+                while ((count = in.read(buffer)) != -1) out.write(buffer, 0, count);
+                android.content.ContentValues done = new android.content.ContentValues();
+                done.put(android.provider.MediaStore.Downloads.IS_PENDING, 0);
+                if (resolver.update(created, done, null, null) != 1) {
+                    throw new java.io.IOException("파일을 완료하지 못했습니다.");
+                }
+                ok = true;
+                return created;
+            } finally {
+                if (!ok) {
+                    try { resolver.delete(created, null, null); } catch (RuntimeException ignored) { }
+                }
+            }
+        }
+        DocumentFile created = targetTree.createFile("audio/mpeg", displayName);
+        if (created == null) throw new java.io.IOException("새 파일을 만들지 못했습니다.");
+        boolean ok = false;
+        try (java.io.InputStream in = resolver.openInputStream(source);
+             java.io.OutputStream out = resolver.openOutputStream(created.getUri(), "w")) {
+            if (in == null || out == null) throw new java.io.IOException("파일을 열지 못했습니다.");
+            byte[] buffer = new byte[64 * 1024];
+            int count;
+            while ((count = in.read(buffer)) != -1) out.write(buffer, 0, count);
+            ok = true;
+            return created.getUri();
+        } finally {
+            if (!ok) {
+                try { created.delete(); } catch (RuntimeException ignored) { }
+            }
+        }
     }
 
     void scanStorage() {
@@ -1074,6 +1493,9 @@ final class MusicSession {
     void importBackupData(JSONObject data) {
         Thread thread = new Thread(() -> {
             try {
+                try {
+                    BackupManager.createBackup(context);
+                } catch (Exception ignored) { }
                 int[] counts = AudioLibrary.get(context).importBackup(data);
                 toast("백업에서 " + counts[0] + "곡, 플레이리스트 " + counts[1] + "개, 즐겨찾기 "
                         + counts[2] + "곡을 가져왔습니다.");

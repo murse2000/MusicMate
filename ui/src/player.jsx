@@ -4,9 +4,10 @@ import { Cover, durationText, send } from './music-ui';
 import { CoverLyrics, Lyrics } from './lyrics';
 import { parseLrc } from './lrc';
 
-export function Player({ library, playback, lyrics, navigate }) {
+export function Player({ library, playback, lyrics, navigate, lyricsOffset = 0 }) {
   const [panel, setPanel] = useState('');
   const [showTimed, setShowTimed] = useState(true);
+  const [queueSave, setQueueSave] = useState(null);
   const [drag, setDrag] = useState(null);
   const dragRef = useRef(null);
   const queueListRef = useRef(null);
@@ -22,6 +23,8 @@ export function Player({ library, playback, lyrics, navigate }) {
     ? playback.queue.map((id, index) => ({ song: songMap.get(id), index })).filter((entry) => entry.song)
     : songs.map((entry, index) => ({ song: entry, index }))),
     [actualQueue, queueKey, songMap, songs]);
+  const loopA = playback.loopA ?? -1;
+  const loopB = playback.loopB ?? -1;
   const duration = current ? playback.duration || song?.duration || 0 : song?.duration || 0;
   const playing = Boolean(current && playback.playing);
   const position = current ? Math.min(duration || 0, playback.position || 0) : 0;
@@ -141,7 +144,7 @@ export function Player({ library, playback, lyrics, navigate }) {
           <Cover key={song?.id || 'empty'} song={song} eager className="player-cover" />
           <div className="player-shade" aria-hidden="true" />
           {plainVisible && <Lyrics key={song.id} song={song} lyrics={lyrics} />}
-          {timedVisible && <CoverLyrics lines={timedLines} position={playback.position || 0} />}
+          {timedVisible && <CoverLyrics lines={timedLines} position={Math.max(0, (playback.position || 0) + lyricsOffset)} />}
         </div>
         <div className="player-details">
           {song ? (
@@ -199,12 +202,35 @@ export function Player({ library, playback, lyrics, navigate }) {
               <ListPlus size={19} aria-hidden="true" /> 목록에 추가
             </button>
           </div>
+          <div className="player-extras">
+            <div className="extra-group" role="group" aria-label="구간 반복">
+              <span className="extra-label">구간 반복</span>
+              <button type="button" className={`extra-chip ${loopA >= 0 ? 'active' : ''}`} disabled={!current}
+                onClick={() => send('abSetA')}>{loopA >= 0 ? `A ${durationText(Math.floor(loopA / 1000))}` : 'A 지점'}</button>
+              <button type="button" className={`extra-chip ${loopB >= 0 ? 'active' : ''}`}
+                disabled={!current || loopA < 0 || position <= loopA + 500} onClick={() => send('abSetB')}>
+                {loopB >= 0 ? `B ${durationText(Math.floor(loopB / 1000))}` : 'B 지점'}</button>
+              {(loopA >= 0 || loopB >= 0) && <button type="button" className="extra-chip" onClick={() => send('abClear')}>해제</button>}
+            </div>
+            {hasTimed && (
+              <div className="extra-group" role="group" aria-label="가사 오프셋">
+                <span className="extra-label">가사 오프셋</span>
+                <button type="button" className="extra-chip" onClick={() => send('lyricsOffsetDelta', { delta: -500 })}>−0.5초</button>
+                <span className="extra-value">{lyricsOffset > 0 ? '+' : ''}{(lyricsOffset / 1000).toFixed(1)}초</span>
+                <button type="button" className="extra-chip" onClick={() => send('lyricsOffsetDelta', { delta: 500 })}>+0.5초</button>
+                {lyricsOffset !== 0 && <button type="button" className="extra-chip" onClick={() => send('lyricsOffsetSet', { value: 0 })}>초기화</button>}
+              </div>
+            )}
+          </div>
           {playback.message && <p role="status" className="playlist-message">{playback.message}</p>}
         </div>
       </div>
 
       {panel && panel !== 'lyrics' && <section className="panel player-panel" ref={section} aria-labelledby="player-panel-title">
         <h2 id="player-panel-title">{panel === 'queue' ? '대기열' : '플레이리스트에 추가'}</h2>
+        {panel === 'queue' && actualQueue && <div className="queue-save-row">
+          <button type="button" className="text-button" onClick={() => setQueueSave('')}>현재 대기열을 플레이리스트로 저장</button>
+        </div>}
         {panel === 'queue' ? <ol className="player-queue" ref={queueListRef}>{queue.map((entry, position) => (
             <li key={`${entry.song.id}-${entry.index}`} className={drag?.from === position ? 'dragging' : undefined}
               style={queueRowStyle(position)}>
@@ -231,6 +257,31 @@ export function Player({ library, playback, lyrics, navigate }) {
             </button></li>;
           })}</ul> : <button className="empty-download" type="button" onClick={() => navigate('playlist')}>재생목록 열기</button>}
       </section>}
+
+      {queueSave !== null && (
+        <div className="exit-overlay" onClick={() => setQueueSave(null)}>
+          <form className="exit-card tag-edit-card" aria-label="대기열을 플레이리스트로 저장" onClick={(event) => event.stopPropagation()}
+            onSubmit={(event) => {
+              event.preventDefault();
+              const name = queueSave.trim();
+              if (!name || !actualQueue) return;
+              send('saveQueuePlaylist', { name, ids: playback.queue });
+              setQueueSave(null);
+            }}>
+            <h2>대기열을 플레이리스트로 저장</h2>
+            <p>{queue.length}곡을 새 플레이리스트에 저장합니다.</p>
+            <label>플레이리스트 이름
+              <input value={queueSave} maxLength={80} autoFocus placeholder="예: 퇴근길"
+                onFocus={(event) => setTimeout(() => event.target.scrollIntoView({ block: 'center' }), 350)}
+                onChange={(event) => setQueueSave(event.target.value)} />
+            </label>
+            <div className="exit-actions">
+              <button type="button" onClick={() => setQueueSave(null)}>취소</button>
+              <button type="submit" className="exit-confirm" disabled={!queueSave.trim()}>저장</button>
+            </div>
+          </form>
+        </div>
+      )}
     </section>
   );
 }

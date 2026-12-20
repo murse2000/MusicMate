@@ -95,6 +95,9 @@ final class BackupManager {
         prune(context);
         context.getSharedPreferences("music", Context.MODE_PRIVATE).edit()
                 .putLong("lastAutoBackupAt", System.currentTimeMillis()).apply();
+        try {
+            CloudBackup.uploadAsync(context, bytes, name);
+        } catch (RuntimeException ignored) { }
         return name;
     }
 

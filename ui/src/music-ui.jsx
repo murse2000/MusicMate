@@ -14,10 +14,10 @@ export function durationText(duration) {
 
 export function Cover({ song, className = '', eager = false }) {
   const [failed, setFailed] = useState(false);
-  useEffect(() => setFailed(false), [song?.id]);
+  useEffect(() => setFailed(false), [song?.id, song?.artRev]);
   return (
     <div className={`cover-art ${className}`}>
-      {song && !failed ? <img src={`/song-art/${song.id}.jpg`} alt={eager ? `${song.title} 표지` : ''}
+      {song && !failed ? <img src={`/song-art/${song.id}.jpg?v=${song.artRev || 0}`} alt={eager ? `${song.title} 표지` : ''}
         loading={eager ? 'eager' : 'lazy'} onError={() => setFailed(true)} /> : <AudioLines aria-hidden="true" />}
     </div>
   );

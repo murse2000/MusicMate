@@ -29,12 +29,26 @@ import java.util.Arrays;
 
 final class TrackDetails {
     private static final int MAX_TAG = 4 * 1024 * 1024;
+    private static final java.util.List<java.lang.ref.WeakReference<TrackDetails>> ALL = new java.util.concurrent.CopyOnWriteArrayList<>();
     private final Context context;
     private final LruCache<String, byte[]> artwork = new LruCache<String, byte[]>(4 * 1024 * 1024) {
         @Override protected int sizeOf(String key, byte[] bytes) { return Math.max(bytes.length, 64); }
     };
 
-    TrackDetails(Context context) { this.context = context; }
+    TrackDetails(Context context) {
+        this.context = context;
+        ALL.add(new java.lang.ref.WeakReference<>(this));
+    }
+
+    static void invalidateSong(String id) {
+        for (java.lang.ref.WeakReference<TrackDetails> ref : ALL) {
+            TrackDetails details = ref.get();
+            if (details == null) continue;
+            for (String key : new java.util.ArrayList<>(details.artwork.snapshot().keySet())) {
+                if (key.equals(id) || key.endsWith(":" + id)) details.artwork.remove(key);
+            }
+        }
+    }
 
     byte[] artwork(AudioLibrary.Song song) {
         byte[] cached = artwork.get(song.id());

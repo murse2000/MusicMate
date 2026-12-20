@@ -4,6 +4,8 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.media.AudioManager;
+import android.media.audiofx.Equalizer;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -128,6 +130,7 @@ public final class PlaybackService extends MediaLibraryService {
     private final Runnable statsListener = this::statsChanged;
     private final SharedPreferences.OnSharedPreferenceChangeListener themeListener = (prefs, key) -> {
         if ("bgEffect".equals(key) || "aaTheme".equals(key)) refreshArtwork();
+        else if ("equalizerPreset".equals(key)) applyEqualizer();
     };
     // 현재 재생 중인(일시정지 포함) 곡 id. 이 곡은 파일을 다시 쓰는 태그 수정/가사 적용을 피한다.
     private static volatile String activeSongId = "";
@@ -144,8 +147,31 @@ public final class PlaybackService extends MediaLibraryService {
     private float sleepBaseVolume = 1f;
     private float lastSleepVolume = -1f;
     private boolean sleepFading;
+    private volatile boolean sleepStopAfterSong;
+    private Equalizer equalizer;
+    private boolean equalizerFailed;
+    private int audioSessionId;
+    private final Runnable widgetUpdate = this::publishWidgetState;
 
     static String currentSongId() { return activeSongId; }
+
+    static boolean setSleepAfterSong() {
+        PlaybackService service = activeInstance;
+        if (service == null || service.player == null) return false;
+        service.mainHandler.post(service::startStopAfterSong);
+        return true;
+    }
+
+    static boolean externalCommand(Context context, String cmd) {
+        PlaybackService service = activeInstance;
+        if (service == null || service.player == null) return false;
+        service.mainHandler.post(() -> {
+            try {
+                service.runWearCommand(new JSONObject().put("cmd", cmd).toString());
+            } catch (JSONException ignored) { }
+        });
+        return true;
+    }
 
     static void requestWearStateFromWatch(Context context) {
         PlaybackService service = activeInstance;
@@ -169,12 +195,18 @@ public final class PlaybackService extends MediaLibraryService {
         try {
             PlaybackService service = activeInstance;
             JSONObject info = new JSONObject();
-            if (service == null || service.sleepEndsAt <= 0) {
-                return info.put("active", false).put("minutes", 0).put("remainingMs", 0).put("endsAt", 0);
+            if (service == null || (service.sleepEndsAt <= 0 && !service.sleepStopAfterSong)) {
+                return info.put("active", false).put("minutes", 0).put("remainingMs", 0)
+                        .put("endsAt", 0).put("stopAfterSong", false);
+            }
+            if (service.sleepStopAfterSong) {
+                return info.put("active", true).put("minutes", 0).put("remainingMs", 0)
+                        .put("endsAt", 0).put("stopAfterSong", true);
             }
             long remaining = Math.max(0, service.sleepEndsAt - android.os.SystemClock.elapsedRealtime());
             return info.put("active", remaining > 0).put("minutes", service.sleepMinutes)
-                    .put("remainingMs", remaining).put("endsAt", service.sleepEndsAtWall);
+                    .put("remainingMs", remaining).put("endsAt", service.sleepEndsAtWall)
+                    .put("stopAfterSong", false);
         } catch (JSONException e) {
             throw new IllegalStateException(e);
         }
@@ -207,7 +239,29 @@ public final class PlaybackService extends MediaLibraryService {
         player.setShuffleModeEnabled(lastPlayback.getBoolean("shuffle", false));
         player.setRepeatMode(lastPlayback.getInt("repeat", Player.REPEAT_MODE_OFF));
         player.setVolume(lastPlayback.getFloat("volume", 1f));
+        try {
+            AudioManager audioManager = getSystemService(AudioManager.class);
+            if (audioManager != null) {
+                int sessionId = audioManager.generateAudioSessionId();
+                if (sessionId > 0) {
+                    audioSessionId = sessionId;
+                    player.setAudioSessionId(sessionId);
+                }
+            }
+        } catch (RuntimeException ignored) { }
+        applyEqualizer();
         player.addListener(new Player.Listener() {
+            @Override
+            public void onMediaItemTransition(MediaItem mediaItem, int reason) {
+                if (sleepStopAfterSong && (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
+                        || reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT)) {
+                    sleepStopAfterSong = false;
+                    if (player.getPlayWhenReady()) player.pause();
+                    notifySleepChanged();
+                    scheduleWearPublish();
+                }
+            }
+
             @Override
             public void onEvents(Player source, Player.Events events) {
                 updateCurrentSong();
@@ -223,6 +277,10 @@ public final class PlaybackService extends MediaLibraryService {
                         Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)) {
                     updatePlaybackButtons();
                 }
+                if (sleepStopAfterSong && player.getPlaybackState() == Player.STATE_ENDED) {
+                    sleepStopAfterSong = false;
+                    notifySleepChanged();
+                }
                 if (events.containsAny(Player.EVENT_VOLUME_CHANGED, Player.EVENT_REPEAT_MODE_CHANGED,
                         Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)) {
                     boolean fadeVolume = sleepEndsAt > 0 && lastSleepVolume >= 0f
@@ -236,6 +294,7 @@ public final class PlaybackService extends MediaLibraryService {
                     editor.apply();
                 }
                 scheduleWearPublish();
+                scheduleWidgetUpdate();
             }
         });
         Intent openPlayer = new Intent(this, MainActivity.class).setAction(SHOW_PLAYLIST);
@@ -289,6 +348,14 @@ public final class PlaybackService extends MediaLibraryService {
         sleepMinutes = 0;
         sleepFading = false;
         lastSleepVolume = -1f;
+        sleepStopAfterSong = false;
+    }
+
+    private void startStopAfterSong() {
+        if (player == null) return;
+        stopSleepTimerInternal();
+        sleepStopAfterSong = true;
+        notifySleepChanged();
     }
 
     private void stopSleepTimer() {
@@ -334,6 +401,66 @@ public final class PlaybackService extends MediaLibraryService {
         MusicSession.get(getApplicationContext()).refresh();
     }
 
+    private void applyEqualizer() {
+        if (player == null) return;
+        releaseEqualizer();
+        String preset = getSharedPreferences("music", MODE_PRIVATE).getString("equalizerPreset", "flat");
+        if (preset == null || preset.isEmpty() || "flat".equals(preset) || equalizerFailed || audioSessionId <= 0) {
+            return;
+        }
+        try {
+            Equalizer effect = new Equalizer(0, audioSessionId);
+            short bands = effect.getNumberOfBands();
+            short[] range = effect.getBandLevelRange();
+            float top = Math.min(range[1], 1200f);
+            for (short band = 0; band < bands; band++) {
+                float f = bands <= 1 ? 0.5f : (float) band / (bands - 1);
+                float level;
+                switch (preset) {
+                    case "bass" -> level = f < 0.34f ? top * (1f - f / 0.34f) * 0.85f : 0f;
+                    case "vocal" -> level = (f >= 0.25f && f <= 0.75f) ? top * 0.62f : -top * 0.1f;
+                    case "rock" -> level = f < 0.34f ? top * (0.9f - f * 1.6f)
+                            : (f > 0.66f ? top * ((f - 0.66f) / 0.34f) * 0.75f : -top * 0.08f);
+                    default -> level = 0f;
+                }
+                short value = (short) Math.max(range[0], Math.min(top, level));
+                effect.setBandLevel(band, value);
+            }
+            effect.setEnabled(true);
+            equalizer = effect;
+        } catch (Throwable ignored) {
+            equalizerFailed = true;
+            equalizer = null;
+        }
+    }
+
+    private void releaseEqualizer() {
+        if (equalizer == null) return;
+        try {
+            equalizer.setEnabled(false);
+        } catch (Throwable ignored) { }
+        try {
+            equalizer.release();
+        } catch (Throwable ignored) { }
+        equalizer = null;
+    }
+
+    private void scheduleWidgetUpdate() {
+        mainHandler.removeCallbacks(widgetUpdate);
+        mainHandler.postDelayed(widgetUpdate, 150);
+    }
+
+    private void publishWidgetState() {
+        if (player == null) return;
+        MediaItem current = player.getCurrentMediaItem();
+        AudioLibrary.Song song = current == null ? null : library.find(songKey(current.mediaId));
+        String title = song == null ? "MusicMate" : song.title();
+        String artist = song == null ? "재생할 곡을 선택하세요" : artistLabel(song);
+        boolean playing = player.getPlayWhenReady() && player.getPlaybackState() != Player.STATE_ENDED;
+        MusicWidgetProvider.updateState(this, title, artist, playing, song != null);
+        MusicTileService.requestUpdate(this);
+    }
+
     @Override
     public MediaLibrarySession onGetSession(MediaSession.ControllerInfo controller) {
         return session;
@@ -343,9 +470,14 @@ public final class PlaybackService extends MediaLibraryService {
     public void onDestroy() {
         mainHandler.removeCallbacks(wearPublish);
         mainHandler.removeCallbacks(sleepTick);
+        mainHandler.removeCallbacks(widgetUpdate);
         sleepEndsAt = 0;
         sleepEndsAtWall = 0;
         sleepMinutes = 0;
+        sleepStopAfterSong = false;
+        releaseEqualizer();
+        MusicWidgetProvider.updateState(this, "MusicMate", "재생할 곡을 선택하세요", false, false);
+        MusicTileService.requestUpdate(this);
         if (activeInstance == this) activeInstance = null;
         WearBridge.publishUnavailable(this);
         getSharedPreferences("music", MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(themeListener);
@@ -450,6 +582,13 @@ public final class PlaybackService extends MediaLibraryService {
             if (playlists.length() >= 8) break;
         }
         state.put("playlists", playlists);
+        JSONArray songs = new JSONArray();
+        for (AudioLibrary.Song entry : library.snapshot()) {
+            songs.put(new JSONObject().put("id", entry.id()).put("title", entry.title())
+                    .put("artist", artistLabel(entry)).put("duration", entry.duration()));
+            if (songs.length() >= 150) break;
+        }
+        state.put("songs", songs);
         MediaItem current = player.getCurrentMediaItem();
         AudioLibrary.Song song = current == null ? null : library.find(songKey(current.mediaId));
         if (current != null && song != null) {
@@ -474,6 +613,16 @@ public final class PlaybackService extends MediaLibraryService {
         state.put("shuffle", player.getShuffleModeEnabled());
         state.put("repeat", player.getRepeatMode());
         state.put("queueLength", player.getMediaItemCount());
+        JSONArray upcoming = new JSONArray();
+        int currentIndex = player.getCurrentMediaItemIndex();
+        for (int index = currentIndex + 1; index >= 0 && index < player.getMediaItemCount() && upcoming.length() < 5; index++) {
+            AudioLibrary.Song next = library.find(songKey(player.getMediaItemAt(index).mediaId));
+            if (next == null) continue;
+            upcoming.put(new JSONObject().put("title", next.title()).put("artist", artistLabel(next)));
+        }
+        state.put("upcoming", upcoming);
+        state.put("volume", player.getVolume());
+        state.put("sleepTimer", sleepInfo());
         return state;
     }
 
@@ -508,11 +657,30 @@ public final class PlaybackService extends MediaLibraryService {
                 case "car_playlist" -> addToCarPlaylist(current);
                 case "play_scope" -> playWearScope(command.optString("scope", "all"),
                         command.optBoolean("shuffle", false));
+                case "volume_up" -> player.setVolume(Math.min(1f, player.getVolume() + 0.1f));
+                case "volume_down" -> player.setVolume(Math.max(0f, player.getVolume() - 0.1f));
+                case "set_volume" -> player.setVolume((float) Math.max(0, Math.min(1,
+                        command.optDouble("volume", player.getVolume()))));
+                case "sleep_timer" -> {
+                    if (command.optBoolean("stopAfterSong", false)) startStopAfterSong();
+                    else if (command.optInt("minutes", 0) > 0) startSleepTimer(command.optInt("minutes"));
+                    else stopSleepTimer();
+                }
+                case "play_song" -> playWearSong(command.optString("id", ""));
                 default -> { }
             }
             scheduleWearPublish();
         } catch (JSONException ignored) {
         }
+    }
+
+    private void playWearSong(String id) {
+        List<AudioLibrary.Song> catalog = library.snapshot();
+        int index = indexOf(catalog, id);
+        if (index == C.INDEX_UNSET) return;
+        player.setMediaItems(items(catalog, true, ""), index, C.TIME_UNSET);
+        player.prepare();
+        player.play();
     }
 
     private void playWearScope(String scope, boolean shuffle) {

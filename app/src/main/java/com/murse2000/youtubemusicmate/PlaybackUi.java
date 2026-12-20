@@ -42,6 +42,9 @@ final class PlaybackUi {
     private List<AudioLibrary.Song> deferredQueue = Collections.emptyList();
     private JSONArray queue = new JSONArray();
     private String error = "";
+    private long loopA = -1;
+    private long loopB = -1;
+    private String loopTrackId = "";
 
     PlaybackUi(Context context, Consumer<JSONObject> listener) {
         this.listener = listener;
@@ -155,6 +158,65 @@ final class PlaybackUi {
     void setVolume(double value) { if (player != null) player.setVolume((float) Math.max(0, Math.min(1, value))); }
     void shuffle() { if (player != null) player.setShuffleModeEnabled(!player.getShuffleModeEnabled()); }
 
+    void playNext(String id) {
+        if (player == null) return;
+        Bundle options = new Bundle();
+        options.putBoolean(PlaybackService.EXPLICIT_QUEUE, true);
+        MediaItem.RequestMetadata request = new MediaItem.RequestMetadata.Builder().setExtras(options).build();
+        MediaItem item = new MediaItem.Builder().setMediaId(id).setRequestMetadata(request).build();
+        error = "";
+        int count = player.getMediaItemCount();
+        int current = player.getCurrentMediaItemIndex();
+        if (count == 0 || current == C.INDEX_UNSET) {
+            player.addMediaItem(item);
+            player.prepare();
+            player.play();
+        } else {
+            player.addMediaItem(Math.min(count, current + 1), item);
+            if (player.getPlaybackState() == Player.STATE_IDLE) player.prepare();
+        }
+        updateQueue();
+        refresh();
+    }
+
+    void setLoopA() {
+        if (player == null) return;
+        MediaItem current = player.getCurrentMediaItem();
+        if (current == null) return;
+        error = "";
+        loopTrackId = current.mediaId;
+        loopA = Math.max(0, player.getCurrentPosition());
+        if (loopB >= 0 && loopB <= loopA) loopB = -1;
+        refresh();
+    }
+
+    void setLoopB() {
+        if (player == null) return;
+        MediaItem current = player.getCurrentMediaItem();
+        if (current == null) return;
+        if (!current.mediaId.equals(loopTrackId) || loopA < 0) {
+            error = "먼저 A 지점을 설정하세요.";
+            refresh();
+            return;
+        }
+        long position = Math.max(0, player.getCurrentPosition());
+        if (position <= loopA + 500) {
+            error = "B 지점은 A 지점보다 0.5초 뒤에 설정하세요.";
+            refresh();
+            return;
+        }
+        error = "";
+        loopB = position;
+        refresh();
+    }
+
+    void clearLoop() {
+        loopA = -1;
+        loopB = -1;
+        loopTrackId = "";
+        refresh();
+    }
+
     void repeat() {
         if (player == null) return;
         player.setRepeatMode(nextRepeatMode(player.getRepeatMode()));
@@ -193,15 +255,30 @@ final class PlaybackUi {
                     .put("lastId", history.getString("id", "")).put("queue", queue);
             if (player != null) {
                 MediaItem current = player.getCurrentMediaItem();
-                if (current != null) data.put("id", current.mediaId);
-                data.put("playing", player.getPlayWhenReady() && player.getPlaybackState() != Player.STATE_ENDED)
-                        .put("position", Math.max(0, player.getCurrentPosition()))
+                if (current != null) {
+                    data.put("id", current.mediaId);
+                    if (!current.mediaId.equals(loopTrackId)) {
+                        loopA = -1;
+                        loopB = -1;
+                        loopTrackId = "";
+                    }
+                }
+                boolean playing = player.getPlayWhenReady() && player.getPlaybackState() != Player.STATE_ENDED;
+                long position = Math.max(0, player.getCurrentPosition());
+                if (playing && loopA >= 0 && loopB > loopA && position >= loopB) {
+                    player.seekTo(loopA);
+                    position = loopA;
+                }
+                data.put("playing", playing)
+                        .put("position", position)
                         .put("duration", Math.max(0, player.getDuration()))
                         .put("seekable", player.isCurrentMediaItemSeekable())
                         .put("previous", player.hasPreviousMediaItem() || player.isCurrentMediaItemSeekable())
                         .put("next", player.hasNextMediaItem()).put("volume", player.getVolume())
-                        .put("shuffle", player.getShuffleModeEnabled()).put("repeat", player.getRepeatMode());
-                if (visible && player.isPlaying()) main.postDelayed(tick, lyricsVisible ? 160 : 650);
+                        .put("shuffle", player.getShuffleModeEnabled()).put("repeat", player.getRepeatMode())
+                        .put("loopA", loopA).put("loopB", loopB);
+                boolean hasLoop = loopA >= 0 && loopB > loopA;
+                if (visible && player.isPlaying()) main.postDelayed(tick, (lyricsVisible || hasLoop) ? 160 : 650);
             }
             listener.accept(data);
         } catch (JSONException e) {

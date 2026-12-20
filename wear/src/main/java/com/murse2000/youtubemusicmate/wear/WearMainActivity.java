@@ -3,6 +3,7 @@ package com.murse2000.youtubemusicmate.wear;
 import android.app.Activity;
 import android.content.ComponentName;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -11,11 +12,14 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.text.Editable;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -35,12 +39,20 @@ import com.google.android.gms.wearable.Node;
 import com.google.android.gms.wearable.NodeClient;
 import com.google.android.gms.wearable.Wearable;
 
+import androidx.core.content.FileProvider;
 import androidx.wear.remote.interactions.RemoteActivityHelper;
+import androidx.wear.tiles.TileService;
 
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -77,6 +89,17 @@ public final class WearMainActivity extends Activity implements DataClient.OnDat
     private Button shuffleButton;
     private Button repeatButton;
     private LinearLayout playlistsContainer;
+    private LinearLayout upcomingContainer;
+    private LinearLayout searchResults;
+    private EditText searchInput;
+    private TextView volumeLabel;
+    private TextView sleepStatusView;
+    private Button updateButton;
+    private final List<JSONObject> songCatalog = new ArrayList<>();
+    private String updateUrl = "";
+    private String updateVersion = "";
+    private boolean checkingUpdate;
+    private boolean updateChecked;
     private final List<Button> quickButtons = new ArrayList<>();
     private final Handler ticker = new Handler(Looper.getMainLooper());
     private final Runnable tick = this::updateProgress;
@@ -103,6 +126,7 @@ public final class WearMainActivity extends Activity implements DataClient.OnDat
         }
         setContentView(buildContent());
         applyState(new JSONObject());
+        checkForUpdate();
     }
 
     private boolean wearReady() {
@@ -119,6 +143,7 @@ public final class WearMainActivity extends Activity implements DataClient.OnDat
             statusView.setText("Wear OS 연결 오류");
             return;
         }
+        if (!updateChecked) checkForUpdate();
         try {
             dataClient.addListener(this);
             loadLatestState();
@@ -282,6 +307,44 @@ public final class WearMainActivity extends Activity implements DataClient.OnDat
         JSONObject track = available ? next.optJSONObject("track") : null;
         hasTrack = available && track != null;
         playing = next.optBoolean("playing", false);
+        SharedPreferences.Editor cache = getSharedPreferences("watch_state", MODE_PRIVATE).edit()
+                .putBoolean("playing", playing).putBoolean("has_track", hasTrack);
+        if (track != null) {
+            cache.putString("title", track.optString("title", "MusicMate"))
+                    .putString("artist", track.optString("artist", ""));
+        } else {
+            cache.putString("title", "MusicMate").putString("artist", "재생 중인 곡이 없습니다");
+        }
+        cache.apply();
+        try {
+            TileService.getUpdater(this).requestUpdate(MusicTileService.class);
+        } catch (RuntimeException ignored) { }
+
+        JSONArray songs = next.optJSONArray("songs");
+        songCatalog.clear();
+        if (songs != null) {
+            for (int i = 0; i < songs.length(); i++) {
+                JSONObject item = songs.optJSONObject(i);
+                if (item != null) songCatalog.add(item);
+            }
+        }
+        if (searchInput != null && searchInput.getText().length() > 0) {
+            renderSearchResults(searchInput.getText().toString());
+        }
+        if (volumeLabel != null) {
+            volumeLabel.setText(Math.round(next.optDouble("volume", 1.0) * 100) + "%");
+        }
+        if (sleepStatusView != null) {
+            JSONObject sleep = next.optJSONObject("sleepTimer");
+            if (sleep != null && sleep.optBoolean("active", false)) {
+                sleepStatusView.setText(sleep.optBoolean("stopAfterSong", false)
+                        ? "이 곡이 끝나면 정지합니다"
+                        : "취침 타이머 " + sleep.optInt("minutes", 0) + "분 뒤 정지");
+            } else {
+                sleepStatusView.setText("취침 타이머 꺼짐");
+            }
+        }
+        rebuildUpcoming(next.optJSONArray("upcoming"));
 
         boolean shuffle = available && next.optBoolean("shuffle", false);
         int repeat = available ? next.optInt("repeat", 0) : 0;
@@ -478,6 +541,65 @@ public final class WearMainActivity extends Activity implements DataClient.OnDat
         actionRow.addView(savedButton);
         content.addView(actionRow);
 
+        content.addView(smallLabel("음량", true));
+        LinearLayout volumeRow = makeRow();
+        Button volumeDown = pill("−", 13f, v -> sendSimple("volume_down"));
+        volumeDown.setLayoutParams(weighted());
+        volumeLabel = new TextView(this);
+        volumeLabel.setText("100%");
+        volumeLabel.setTextColor(COLOR_TEXT);
+        volumeLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        volumeLabel.setGravity(Gravity.CENTER);
+        volumeLabel.setLayoutParams(new LinearLayout.LayoutParams(0, dp(38), 1f));
+        Button volumeUp = pill("+", 13f, v -> sendSimple("volume_up"));
+        volumeUp.setLayoutParams(weighted());
+        volumeRow.addView(volumeDown);
+        volumeRow.addView(volumeLabel);
+        volumeRow.addView(volumeUp);
+        content.addView(volumeRow);
+
+        content.addView(smallLabel("취침 타이머", true));
+        sleepStatusView = smallLabel("취침 타이머 꺼짐", false);
+        content.addView(sleepStatusView);
+        LinearLayout sleepRow1 = makeRow();
+        addQuick(sleepRow1, "10분", v -> sendSleep(10));
+        addQuick(sleepRow1, "20분", v -> sendSleep(20));
+        addQuick(sleepRow1, "30분", v -> sendSleep(30));
+        content.addView(sleepRow1);
+        LinearLayout sleepRow2 = makeRow();
+        addQuick(sleepRow2, "60분", v -> sendSleep(60));
+        addQuick(sleepRow2, "이 곡 끝나면", v -> sendStopAfterSong());
+        addQuick(sleepRow2, "끄기", v -> sendSleep(0));
+        content.addView(sleepRow2);
+
+        content.addView(smallLabel("다음 곡", true));
+        upcomingContainer = new LinearLayout(this);
+        upcomingContainer.setOrientation(LinearLayout.VERTICAL);
+        upcomingContainer.setGravity(Gravity.CENTER_HORIZONTAL);
+        content.addView(upcomingContainer, fillWidth(0));
+
+        content.addView(smallLabel("곡 검색", true));
+        searchInput = new EditText(this);
+        searchInput.setHint("곡명 또는 가수 검색");
+        searchInput.setHintTextColor(COLOR_MUTED);
+        searchInput.setTextColor(COLOR_TEXT);
+        searchInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        searchInput.setSingleLine(true);
+        searchInput.setBackground(roundRect(COLOR_CARD, 19));
+        searchInput.setPadding(dp(12), dp(6), dp(12), dp(6));
+        searchInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                renderSearchResults(s == null ? "" : s.toString());
+            }
+            @Override public void afterTextChanged(Editable s) { }
+        });
+        content.addView(searchInput, fillWidth(2));
+        searchResults = new LinearLayout(this);
+        searchResults.setOrientation(LinearLayout.VERTICAL);
+        searchResults.setGravity(Gravity.CENTER_HORIZONTAL);
+        content.addView(searchResults, fillWidth(0));
+
         content.addView(smallLabel("빠른 재생", true));
         LinearLayout quickRow1 = makeRow();
         addQuick(quickRow1, "전체 곡", v -> playScope("all", false));
@@ -498,9 +620,222 @@ public final class WearMainActivity extends Activity implements DataClient.OnDat
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         content.addView(playlistsContainer);
 
+        updateButton = pill("새 워치 앱 설치", 10f, v -> downloadUpdate());
+        updateButton.setVisibility(View.GONE);
+        content.addView(updateButton, fillWidth(4));
+
         statusView = smallLabel("폰 연결 대기 중", false);
         content.addView(statusView);
         return scroll;
+    }
+
+    private void sendSleep(int minutes) {
+        try {
+            sendCommand(new JSONObject().put("cmd", "sleep_timer").put("minutes", minutes));
+        } catch (JSONException ignored) { }
+    }
+
+    private void sendStopAfterSong() {
+        try {
+            sendCommand(new JSONObject().put("cmd", "sleep_timer").put("stopAfterSong", true));
+        } catch (JSONException ignored) { }
+    }
+
+    private void renderSearchResults(String query) {
+        if (searchResults == null) return;
+        searchResults.removeAllViews();
+        String key = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
+        if (key.isEmpty()) return;
+        int shown = 0;
+        for (JSONObject song : songCatalog) {
+            String title = song.optString("title", "");
+            String artist = song.optString("artist", "");
+            if (!title.toLowerCase(Locale.ROOT).contains(key) && !artist.toLowerCase(Locale.ROOT).contains(key)) {
+                continue;
+            }
+            String id = song.optString("id", "");
+            if (id.isEmpty()) continue;
+            Button button = pill(title + (artist.isEmpty() ? "" : " · " + artist), 10f, v -> {
+                try {
+                    sendCommand(new JSONObject().put("cmd", "play_song").put("id", id));
+                } catch (JSONException ignored) { }
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(36));
+            lp.setMargins(0, dp(2), 0, dp(2));
+            button.setLayoutParams(lp);
+            searchResults.addView(button);
+            if (++shown >= 8) break;
+        }
+        if (shown == 0) {
+            TextView empty = smallLabel("검색 결과가 없습니다", false);
+            searchResults.addView(empty);
+        }
+    }
+
+    private void rebuildUpcoming(JSONArray upcoming) {
+        if (upcomingContainer == null) return;
+        upcomingContainer.removeAllViews();
+        if (upcoming == null || upcoming.length() == 0) {
+            upcomingContainer.addView(smallLabel("다음 곡이 없습니다", false));
+            return;
+        }
+        for (int i = 0; i < upcoming.length(); i++) {
+            JSONObject item = upcoming.optJSONObject(i);
+            if (item == null) continue;
+            TextView row = new TextView(this);
+            String artist = item.optString("artist", "");
+            row.setText((i + 1) + ". " + item.optString("title", "") + (artist.isEmpty() ? "" : " · " + artist));
+            row.setTextColor(COLOR_MUTED);
+            row.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+            row.setGravity(Gravity.CENTER);
+            row.setSingleLine(true);
+            row.setEllipsize(TextUtils.TruncateAt.END);
+            row.setPadding(0, dp(2), 0, dp(2));
+            upcomingContainer.addView(row);
+        }
+    }
+
+    private void checkForUpdate() {
+        if (checkingUpdate) return;
+        updateChecked = true;
+        checkingUpdate = true;
+        new Thread(() -> {
+            String bestVersion = "";
+            String bestUrl = "";
+            try {
+                HttpURLConnection connection = (HttpURLConnection) new URL(
+                        "https://api.github.com/repos/murse2000/MusicMate/releases?per_page=20").openConnection();
+                connection.setConnectTimeout(8000);
+                connection.setReadTimeout(10000);
+                connection.setRequestProperty("User-Agent", "MusicMate-Wear");
+                connection.setRequestProperty("Accept", "application/vnd.github+json");
+                try {
+                    if (connection.getResponseCode() == 200) {
+                        String body;
+                        try (InputStream in = connection.getInputStream()) {
+                            ByteArrayOutputStream out = new ByteArrayOutputStream();
+                            byte[] buffer = new byte[8192];
+                            int count;
+                            while ((count = in.read(buffer)) != -1) out.write(buffer, 0, count);
+                            body = out.toString(StandardCharsets.UTF_8.name());
+                        }
+                        JSONArray releases = new JSONArray(body);
+                        for (int i = 0; i < releases.length(); i++) {
+                            JSONObject release = releases.optJSONObject(i);
+                            if (release == null || release.optBoolean("draft", false)) continue;
+                            String tag = release.optString("tag_name", "");
+                            if (!tag.startsWith("watch-v")) continue;
+                            String version = tag.substring("watch-v".length());
+                            JSONArray assets = release.optJSONArray("assets");
+                            String url = "";
+                            if (assets != null) {
+                                for (int j = 0; j < assets.length(); j++) {
+                                    JSONObject asset = assets.optJSONObject(j);
+                                    if (asset == null) continue;
+                                    String name = asset.optString("name", "");
+                                    if (name.toLowerCase(Locale.ROOT).endsWith(".apk")) {
+                                        url = asset.optString("browser_download_url", "");
+                                        break;
+                                    }
+                                }
+                            }
+                            if (url.isEmpty()) continue;
+                            if (bestVersion.isEmpty() || compareVersions(version, bestVersion) > 0) {
+                                bestVersion = version;
+                                bestUrl = url;
+                            }
+                        }
+                    }
+                } finally {
+                    connection.disconnect();
+                }
+            } catch (Exception ignored) { }
+            final String availableVersion = bestVersion;
+            final String availableUrl = bestUrl;
+            runOnUiThread(() -> {
+                checkingUpdate = false;
+                if (!availableVersion.isEmpty() && compareVersions(availableVersion, BuildConfig.VERSION_NAME) > 0) {
+                    updateVersion = availableVersion;
+                    updateUrl = availableUrl;
+                    updateButton.setText("새 워치 앱 v" + availableVersion + " 설치");
+                    updateButton.setVisibility(View.VISIBLE);
+                    if (statusView != null) statusView.setText("워치 앱 업데이트가 있습니다");
+                }
+            });
+        }, "musicmate-watch-update").start();
+    }
+
+    private void downloadUpdate() {
+        if (updateUrl.isEmpty() || updateVersion.isEmpty()) return;
+        updateButton.setEnabled(false);
+        updateButton.setText("다운로드 중…");
+        final String url = updateUrl;
+        final String version = updateVersion;
+        new Thread(() -> {
+            File target = new File(getCacheDir(), "watch-update-" + version + ".apk");
+            try {
+                HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
+                connection.setConnectTimeout(10000);
+                connection.setReadTimeout(20000);
+                connection.setRequestProperty("User-Agent", "MusicMate-Wear");
+                try {
+                    if (connection.getResponseCode() != 200) throw new IllegalStateException("HTTP " + connection.getResponseCode());
+                    try (InputStream in = connection.getInputStream();
+                         FileOutputStream out = new FileOutputStream(target)) {
+                        byte[] buffer = new byte[32 * 1024];
+                        int count;
+                        long total = 0;
+                        while ((count = in.read(buffer)) != -1) {
+                            total += count;
+                            if (total > 100L * 1024 * 1024) throw new IllegalStateException("파일이 너무 큽니다");
+                            out.write(buffer, 0, count);
+                        }
+                    }
+                } finally {
+                    connection.disconnect();
+                }
+                runOnUiThread(() -> {
+                    try {
+                        Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".wearfiles", target);
+                        Intent install = new Intent(Intent.ACTION_VIEW)
+                                .setDataAndType(uri, "application/vnd.android.package-archive")
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        startActivity(install);
+                        updateButton.setText("설치 화면에서 확인하세요");
+                        showStatus("설치 화면에서 업데이트를 확인하세요");
+                    } catch (RuntimeException e) {
+                        updateButton.setEnabled(true);
+                        updateButton.setText("새 워치 앱 v" + version + " 설치");
+                        showStatus("설치 화면을 열 수 없습니다");
+                    }
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    updateButton.setEnabled(true);
+                    updateButton.setText("다운로드 실패 · 다시 시도");
+                    showStatus("업데이트를 내려받지 못했습니다");
+                });
+            }
+        }, "musicmate-watch-update-download").start();
+    }
+
+    private static int compareVersions(String left, String right) {
+        String[] a = left == null ? new String[0] : left.split("[^0-9]+");
+        String[] b = right == null ? new String[0] : right.split("[^0-9]+");
+        int count = Math.max(a.length, b.length);
+        for (int i = 0; i < count; i++) {
+            int av = 0;
+            int bv = 0;
+            try {
+                if (i < a.length && !a[i].isEmpty()) av = Integer.parseInt(a[i]);
+            } catch (NumberFormatException ignored) { }
+            try {
+                if (i < b.length && !b[i].isEmpty()) bv = Integer.parseInt(b[i]);
+            } catch (NumberFormatException ignored) { }
+            if (av != bv) return av < bv ? -1 : 1;
+        }
+        return 0;
     }
 
     private Button addQuick(LinearLayout row, String label, View.OnClickListener click) {

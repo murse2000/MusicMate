@@ -2,6 +2,9 @@ package com.murse2000.youtubemusicmate;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.SystemClock;
 import android.util.Log;
@@ -85,23 +88,95 @@ final class DownloadQueue {
     private final Context context;
     private final MusicEngine engine;
     private final SharedPreferences preferences;
+    private final ConnectivityManager connectivity;
     private final LinkedList<Item> pending = new LinkedList<>();
     private final Deque<Item> finished = new ArrayDeque<>();
     private final Map<String, List<String>> groupSongs = new HashMap<>();
     private final Map<String, String> groupNames = new HashMap<>();
     private final CopyOnWriteArrayList<Listener> listeners = new CopyOnWriteArrayList<>();
+    private final ConnectivityManager.NetworkCallback networkCallback = new ConnectivityManager.NetworkCallback() {
+        @Override public void onAvailable(Network network) { onNetworkChanged(); }
+        @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) { onNetworkChanged(); }
+        @Override public void onLost(Network network) { onNetworkChanged(); }
+    };
     private Item current;
     private Thread worker;
+    private boolean paused;
+    private boolean wifiOnly;
 
     private DownloadQueue(Context context) {
         this.context = context.getApplicationContext();
         engine = new MusicEngine(this.context);
         preferences = this.context.getSharedPreferences("download_queue", Context.MODE_PRIVATE);
+        paused = preferences.getBoolean("paused", false);
+        wifiOnly = preferences.getBoolean("wifiOnly", false);
+        connectivity = (ConnectivityManager) this.context.getSystemService(Context.CONNECTIVITY_SERVICE);
+        try {
+            if (connectivity != null) connectivity.registerDefaultNetworkCallback(networkCallback);
+        } catch (RuntimeException ignored) { }
         restore();
         if (!pending.isEmpty()) {
             DownloadService.start(this.context);
             ensureWorker();
         }
+    }
+
+    private void onNetworkChanged() {
+        ensureWorker();
+        notifyChanged();
+    }
+
+    private boolean onWifiNetwork() {
+        if (connectivity == null) return true;
+        try {
+            Network active = connectivity.getActiveNetwork();
+            NetworkCapabilities caps = active == null ? null : connectivity.getNetworkCapabilities(active);
+            if (caps == null || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return false;
+            boolean wifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                    || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET);
+            return wifi && !connectivity.isActiveNetworkMetered();
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    private boolean canRunLocked() {
+        return !paused && (!wifiOnly || onWifiNetwork());
+    }
+
+    synchronized boolean isPaused() { return paused; }
+
+    synchronized boolean isWifiOnly() { return wifiOnly; }
+
+    // ""이면 실행 가능, "paused" 또는 "wifi"이면 대기 중.
+    synchronized String blockState() {
+        if (paused) return "paused";
+        if (wifiOnly && !onWifiNetwork() && !pending.isEmpty()) return "wifi";
+        return "";
+    }
+
+    void setPaused(boolean value) {
+        synchronized (this) {
+            if (paused == value) return;
+            paused = value;
+            preferences.edit().putBoolean("paused", value).apply();
+        }
+        if (!value) {
+            ensureWorker();
+            DownloadService.start(context);
+        }
+        notifyChanged();
+    }
+
+    void setWifiOnly(boolean value) {
+        synchronized (this) {
+            if (wifiOnly == value) return;
+            wifiOnly = value;
+            preferences.edit().putBoolean("wifiOnly", value).apply();
+        }
+        ensureWorker();
+        if (value) DownloadService.start(context);
+        notifyChanged();
     }
 
     void addListener(Listener listener) {
@@ -192,6 +267,41 @@ final class DownloadQueue {
         notifyChanged();
     }
 
+    synchronized void movePending(String id, int direction) {
+        if (direction == 0) return;
+        int index = -1;
+        for (int i = 0; i < pending.size(); i++) {
+            if (pending.get(i).id.equals(id)) { index = i; break; }
+        }
+        int target = index + direction;
+        if (index < 0 || target < 0 || target >= pending.size()) return;
+        Item item = pending.remove(index);
+        pending.add(target, item);
+        persistLocked();
+        notifyChanged();
+    }
+
+    synchronized void retryFailed(String id) {
+        Item failed = null;
+        for (Item item : new ArrayList<>(finished)) {
+            if (item.id.equals(id) && item.status == Status.FAILED) { failed = item; break; }
+        }
+        if (failed == null) return;
+        finished.remove(failed);
+        if (!containsUrl(failed.url)) {
+            String group = failed.playlistGroup != null && groupNames.containsKey(failed.playlistGroup)
+                    ? failed.playlistGroup : null;
+            Item retry = new Item(failed.url, failed.track, failed.folder, group,
+                    group == null ? null : failed.playlistTitle, failed.single, failed.titleHint,
+                    failed.editedTitle, failed.editedArtist, failed.editedAlbum);
+            pending.add(retry);
+            persistLocked();
+            ensureWorker();
+            DownloadService.start(context);
+        }
+        notifyChanged();
+    }
+
     private void finishItemLocked(Item item, Status status, String message) {
         item.status = status;
         item.message = message;
@@ -201,6 +311,7 @@ final class DownloadQueue {
 
     private synchronized void ensureWorker() {
         if (worker != null && worker.isAlive()) return;
+        if (!canRunLocked()) return;
         worker = new Thread(this::runLoop, "musicmate-downloads");
         worker.start();
     }
@@ -209,6 +320,7 @@ final class DownloadQueue {
         while (true) {
             Item item;
             synchronized (this) {
+                if (!canRunLocked()) break;
                 item = current = pending.pollFirst();
                 persistLocked();
             }
@@ -225,6 +337,10 @@ final class DownloadQueue {
         }
         synchronized (this) {
             worker = null;
+            if (!pending.isEmpty() && canRunLocked()) {
+                worker = new Thread(this::runLoop, "musicmate-downloads");
+                worker.start();
+            }
         }
         notifyChanged();
     }

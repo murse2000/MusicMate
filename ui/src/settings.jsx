@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import {
-  Ban, Bug, Check, CircleDashed, Clock, CloudRain, Flower2, HardDrive, Heart, Leaf, Moon, Orbit,
-  PartyPopper, Pause, RefreshCw, SkipBack, SkipForward, Snowflake, Sparkles, Trash2, Volume2, Waves,
+  Ban, Bug, Check, CircleDashed, Clock, Cloud, CloudRain, Flower2, FolderInput, HardDrive, Heart, Image as ImageIcon,
+  Leaf, Moon, Orbit, PartyPopper, Pause, RefreshCw, SkipBack, SkipForward, SlidersHorizontal, Snowflake, Sparkles,
+  Trash2, Volume2, Waves, Wifi,
 } from 'lucide-react';
 import { send } from './music-ui';
 
@@ -37,7 +38,8 @@ const QUALITIES = [
 ];
 
 function formatListen(ms) {
-  const minutes = Math.round((ms || 0) / 60000);
+  if (!ms || ms <= 0) return '0분';
+  const minutes = Math.round(ms / 60000);
   if (minutes < 1) return '1분 미만';
   const hours = Math.floor(minutes / 60);
   const rest = minutes % 60;
@@ -186,8 +188,10 @@ function formatCountdown(ms) {
 function SleepTimerPanel({ sleepTimer }) {
   const sleep = sleepTimer && typeof sleepTimer === 'object' ? sleepTimer : {};
   const endsAt = Number(sleep.endsAt) || 0;
-  const active = Boolean(sleep.active) && endsAt > 0;
+  const stopAfterSong = Boolean(sleep.stopAfterSong && sleep.active);
+  const active = Boolean(sleep.active) && endsAt > 0 && !stopAfterSong;
   const [now, setNow] = useState(() => Date.now());
+  const [custom, setCustom] = useState('');
   useEffect(() => {
     if (!active) return undefined;
     setNow(Date.now());
@@ -195,15 +199,28 @@ function SleepTimerPanel({ sleepTimer }) {
     return () => clearInterval(timer);
   }, [active, endsAt]);
   const remaining = active ? Math.max(0, endsAt - now) : 0;
+  const activeAny = active || stopAfterSong;
+  function applyCustom() {
+    const minutes = Math.max(1, Math.min(240, Math.round(Number(custom) || 0)));
+    if (!minutes) return;
+    send('setSleepTimer', { minutes });
+    setCustom('');
+  }
   return (
     <section className="panel sleep-panel" aria-labelledby="sleep-heading">
       <h2 id="sleep-heading" className="section-label"><Moon size={15} aria-hidden="true" /> 취침 타이머</h2>
-      <p className="theme-hint">설정한 시간이 지나면 마지막 15초 동안 볼륨을 서서히 줄이고 재생을 멈춥니다.</p>
+      <p className="theme-hint">설정한 시간이 지나면 마지막 15초 동안 볼륨을 서서히 줄이고 재생을 멈춥니다. “이 곡이 끝나면”은 현재 곡이 끝난 뒤 정지합니다.</p>
       {active && (
         <div className="sleep-status" role="timer" aria-live="off">
           <Clock size={16} aria-hidden="true" />
           <strong>{formatCountdown(remaining)}</strong>
           <span>뒤 재생 정지</span>
+        </div>
+      )}
+      {stopAfterSong && (
+        <div className="sleep-status" role="status">
+          <Clock size={16} aria-hidden="true" />
+          <strong className="sleep-end-song">이 곡이 끝나면 정지</strong>
         </div>
       )}
       <div className="effect-chips">
@@ -216,9 +233,278 @@ function SleepTimerPanel({ sleepTimer }) {
             </button>
           );
         })}
-        {active && <button type="button" className="effect-chip danger-chip"
+        <button type="button" className={`effect-chip ${stopAfterSong ? 'selected' : ''}`}
+          aria-pressed={stopAfterSong} onClick={() => send('setSleepTimer', { stopAfterSong: true })}>
+          이 곡 끝나면
+        </button>
+        {activeAny && <button type="button" className="effect-chip danger-chip"
           onClick={() => send('setSleepTimer', { minutes: 0 })}>타이머 끄기</button>}
       </div>
+      <div className="sleep-custom">
+        <input type="number" min="1" max="240" inputMode="numeric" value={custom} placeholder="직접 입력"
+          aria-label="취침 타이머 직접 입력(분)"
+          onChange={(event) => setCustom(event.target.value)} />
+        <span>분</span>
+        <button type="button" className="text-button" disabled={!custom.trim() || Number(custom) <= 0}
+          onClick={applyCustom}>적용</button>
+      </div>
+    </section>
+  );
+}
+
+function EqualizerPanel({ value }) {
+  const PRESETS = [
+    ['flat', '플랫'], ['bass', '저음 강조'], ['vocal', '보컬'], ['rock', '록'],
+  ];
+  return (
+    <section className="panel equalizer-panel" aria-labelledby="equalizer-heading">
+      <h2 id="equalizer-heading" className="section-label"><SlidersHorizontal size={15} aria-hidden="true" /> 이퀄라이저</h2>
+      <p className="theme-hint">차량 스피커에 맞춰 저음·보컬·록 프리셋을 적용합니다. 기기와 오디오 출력 경로에 따라 지원 여부와 효과가 달라질 수 있습니다.</p>
+      <div className="effect-chips">
+        {PRESETS.map(([key, label]) => (
+          <button key={key} type="button" className={`effect-chip ${value === key ? 'selected' : ''}`}
+            aria-pressed={value === key} onClick={() => send('setEqualizerPreset', { value: key })}>{label}</button>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function CloudBackupPanel({ state }) {
+  const [url, setUrl] = useState(state.webdavUrl || '');
+  const [user, setUser] = useState(state.webdavUser || '');
+  const [password, setPassword] = useState('');
+  const [enabled, setEnabled] = useState(Boolean(state.cloudBackupEnabled));
+  useEffect(() => {
+    setUrl(state.webdavUrl || '');
+    setUser(state.webdavUser || '');
+    setEnabled(Boolean(state.cloudBackupEnabled));
+  }, [state.webdavUrl, state.webdavUser, state.cloudBackupEnabled]);
+  const last = state.lastCloudBackupAt > 0
+    ? `${new Date(state.lastCloudBackupAt).toLocaleString('ko-KR')} · ${state.lastCloudBackupStatus || ''}`
+    : '아직 없음';
+  function save(event) {
+    event.preventDefault();
+    send('saveCloudBackup', { url, user, password, enabled });
+    setPassword('');
+  }
+  return (
+    <section className="panel cloud-panel" aria-labelledby="cloud-heading">
+      <h2 id="cloud-heading" className="section-label"><Cloud size={15} aria-hidden="true" /> 클라우드 백업 (WebDAV)</h2>
+      <p className="theme-hint">자동 백업이 만들어질 때마다 WebDAV 서버에도 최신 JSON을 올립니다. 주소가 /로 끝나면 <strong>musicmate-latest.json</strong>으로 저장됩니다.</p>
+      <form className="settings-form" onSubmit={save}>
+        <label className="settings-field">WebDAV 주소
+          <input value={url} inputMode="url" placeholder="https://dav.example.com/remote.php/dav/files/me/MusicMate/"
+            onChange={(event) => setUrl(event.target.value)} />
+        </label>
+        <div className="settings-field-row">
+          <label className="settings-field">사용자 이름
+            <input value={user} autoComplete="username" onChange={(event) => setUser(event.target.value)} />
+          </label>
+          <label className="settings-field">비밀번호
+            <input type="password" value={password} autoComplete="new-password"
+              placeholder={state.hasWebdavPassword ? '저장됨 · 변경할 때만 입력' : '비밀번호'}
+              onChange={(event) => setPassword(event.target.value)} />
+          </label>
+        </div>
+        <div className="effect-chips">
+          <button type="button" className={`effect-chip ${enabled ? 'selected' : ''}`}
+            aria-pressed={enabled} onClick={() => setEnabled(!enabled)}>
+            자동 업로드 {enabled ? '켜짐' : '꺼짐'}
+          </button>
+        </div>
+        <button type="submit" className="text-button backup-now" disabled={enabled && !url.trim()}>클라우드 설정 저장</button>
+      </form>
+      <p className="theme-hint">마지막 클라우드 백업: {last}</p>
+      <p className="theme-hint">비밀번호는 Android Keystore로 암호화해 기기에 저장합니다. “지금 백업”을 누르면 로컬 백업과 함께 업로드됩니다.</p>
+    </section>
+  );
+}
+
+function CoverFillPanel({ coverFill }) {
+  const data = coverFill && typeof coverFill === 'object' ? coverFill : {};
+  const running = Boolean(data.running);
+  return (
+    <section className="panel cover-panel" aria-labelledby="cover-fill-heading">
+      <h2 id="cover-fill-heading" className="section-label"><ImageIcon size={15} aria-hidden="true" /> 앨범아트 일괄 보완</h2>
+      <p className="theme-hint">앨범아트가 없는 곡의 표지를 iTunes Search API에서 찾아 MP3에 넣습니다. 재생 중인 곡은 건너뜁니다.</p>
+      {running ? (
+        <div className="bulk-lyrics">
+          <progress aria-label="앨범아트 보완 진행률" max={data.total || 1} value={data.done} />
+          <span>{data.done}/{data.total || '?'}곡 확인 중… · {data.applied || 0}곡 추가</span>
+          <button type="button" className="text-button" onClick={() => send('cancelCoverFill')}>중지</button>
+        </div>
+      ) : (
+        <div className="effect-chips">
+          <button type="button" className="effect-chip" onClick={() => send('fillMissingCovers')}>
+            누락된 앨범아트 찾기
+          </button>
+        </div>
+      )}
+      {!running && data.total > 0 && (
+        <p className="theme-hint">마지막 결과: {data.done || 0}/{data.total || 0}곡 확인 · {data.applied || 0}곡 추가{(data.failed || 0) > 0 ? ` · ${data.failed}곡 실패` : ''}</p>
+      )}
+    </section>
+  );
+}
+
+function FolderMigrationPanel({ state }) {
+  const migration = state.migration && typeof state.migration === 'object' ? state.migration : {};
+  const running = Boolean(migration.running);
+  return (
+    <section className="panel migration-panel" aria-labelledby="migration-heading">
+      <h2 id="migration-heading" className="section-label"><FolderInput size={15} aria-hidden="true" /> 저장 폴더 이전</h2>
+      <p className="theme-hint">현재 저장 폴더: <strong>{state.folder}</strong></p>
+      <p className="theme-hint">라이브러리의 MP3를 새 폴더로 복사한 뒤 기존 파일을 정리하고 목록 경로를 갱신합니다. 재생 중인 곡은 건너뜁니다.</p>
+      {running ? (
+        <div className="bulk-lyrics">
+          <progress aria-label="폴더 이전 진행률" max={migration.total || 1} value={migration.done} />
+          <span>{migration.done}/{migration.total}곡 · {migration.message || '이동 중…'}</span>
+          <button type="button" className="text-button" onClick={() => send('cancelMigration')}>중지</button>
+        </div>
+      ) : (
+        <div className="effect-chips">
+          <button type="button" className="effect-chip" onClick={() => send('migrateFolder')}>새 폴더 선택해서 이전</button>
+          <button type="button" className="effect-chip" onClick={() => send('migrateDefaultFolder')}>기본 폴더로 이전</button>
+        </div>
+      )}
+      {!running && migration.message && (
+        <p className="theme-hint">마지막 이전: {migration.applied || 0}곡 이동{(migration.skipped || 0) > 0 ? ` · ${migration.skipped}곡 제외` : ''}{(migration.failed || 0) > 0 ? ` · ${migration.failed}곡 실패` : ''}</p>
+      )}
+    </section>
+  );
+}
+
+function fitCanvasText(ctx, text, maxWidth) {
+  let value = String(text || '');
+  if (ctx.measureText(value).width <= maxWidth) return value;
+  while (value.length > 1 && ctx.measureText(`${value}…`).width > maxWidth) value = value.slice(0, -1);
+  return `${value}…`;
+}
+
+function buildYearCard(report) {
+  const year = report?.year && typeof report.year === 'object' ? report.year : {};
+  const canvas = document.createElement('canvas');
+  canvas.width = 720;
+  canvas.height = 960;
+  const ctx = canvas.getContext('2d');
+  const gradient = ctx.createLinearGradient(0, 0, 720, 960);
+  gradient.addColorStop(0, '#42243d');
+  gradient.addColorStop(0.55, '#201526');
+  gradient.addColorStop(1, '#0f0b13');
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, 720, 960);
+  ctx.fillStyle = 'rgba(255,156,186,0.16)';
+  ctx.beginPath(); ctx.arc(650, 70, 230, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = 'rgba(192,132,252,0.12)';
+  ctx.beginPath(); ctx.arc(40, 890, 210, 0, Math.PI * 2); ctx.fill();
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = '#ffb3cc';
+  ctx.font = 'bold 22px system-ui, sans-serif';
+  ctx.fillText('YoutubeMusicMate', 48, 76);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 54px system-ui, sans-serif';
+  ctx.fillText(`${year.year || new Date().getFullYear()} 음악 결산`, 48, 150);
+  const stats = [
+    ['재생 횟수', `${year.plays || 0}회`],
+    ['감상 시간', formatListen(year.totalMs || 0)],
+    ['활동한 달', `${year.months || 0}개월`],
+  ];
+  stats.forEach(([label, value], index) => {
+    const x = 48 + index * 212;
+    ctx.fillStyle = 'rgba(255,255,255,0.08)';
+    ctx.fillRect(x, 190, 196, 112);
+    ctx.fillStyle = '#d6bdd0';
+    ctx.font = '18px system-ui, sans-serif';
+    ctx.fillText(label, x + 18, 226);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 29px system-ui, sans-serif';
+    ctx.fillText(fitCanvasText(ctx, value, 162), x + 18, 276);
+  });
+  ctx.fillStyle = '#ffc4d8';
+  ctx.font = 'bold 24px system-ui, sans-serif';
+  ctx.fillText('자주 들은 곡', 48, 368);
+  const songs = Array.isArray(year.topSongs) ? year.topSongs.slice(0, 4) : [];
+  songs.forEach((item, index) => {
+    const y = 412 + index * 52;
+    ctx.fillStyle = '#ff9cba';
+    ctx.font = 'bold 20px system-ui, sans-serif';
+    ctx.fillText(`${index + 1}`, 48, y);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 22px system-ui, sans-serif';
+    ctx.fillText(fitCanvasText(ctx, item.title, 430), 86, y);
+    ctx.fillStyle = '#c7b6c4';
+    ctx.font = '17px system-ui, sans-serif';
+    ctx.fillText(fitCanvasText(ctx, `${item.artist || '가수 미상'} · ${item.plays || 0}회`, 190), 500, y);
+  });
+  if (!songs.length) {
+    ctx.fillStyle = '#c7b6c4';
+    ctx.font = '20px system-ui, sans-serif';
+    ctx.fillText('아직 재생 기록이 없습니다.', 48, 412);
+  }
+  ctx.fillStyle = '#ffc4d8';
+  ctx.font = 'bold 24px system-ui, sans-serif';
+  ctx.fillText('함께 들은 가수', 48, 658);
+  const artists = Array.isArray(year.topArtists) ? year.topArtists.slice(0, 3) : [];
+  artists.forEach((item, index) => {
+    const y = 700 + index * 44;
+    ctx.fillStyle = '#ff9cba';
+    ctx.font = 'bold 19px system-ui, sans-serif';
+    ctx.fillText(`${index + 1}`, 48, y);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 21px system-ui, sans-serif';
+    ctx.fillText(fitCanvasText(ctx, item.name, 390), 84, y);
+    ctx.fillStyle = '#c7b6c4';
+    ctx.font = '17px system-ui, sans-serif';
+    ctx.fillText(`${item.plays || 0}회`, 520, y);
+  });
+  if (!artists.length) {
+    ctx.fillStyle = '#c7b6c4';
+    ctx.font = '19px system-ui, sans-serif';
+    ctx.fillText('아직 가수 기록이 없습니다.', 48, 700);
+  }
+  ctx.fillStyle = '#9c879d';
+  ctx.font = '16px system-ui, sans-serif';
+  ctx.fillText('MusicMate · 나의 음악 기록', 48, 928);
+  return canvas.toDataURL('image/jpeg', 0.86);
+}
+
+function YearSummaryPanel({ report }) {
+  const year = report?.year && typeof report.year === 'object' ? report.year : null;
+  const [failed, setFailed] = useState(false);
+  function share() {
+    try {
+      const dataUrl = buildYearCard(report);
+      const caption = `${year?.year || new Date().getFullYear()}년 MusicMate 결산 · ${year?.plays || 0}회 재생 · ${formatListen(year?.totalMs || 0)}`;
+      send('shareYearCard', { dataUrl, text: caption, year: year?.year || new Date().getFullYear() });
+      setFailed(false);
+    } catch (error) {
+      setFailed(true);
+    }
+  }
+  return (
+    <section className="panel year-panel" aria-labelledby="year-heading">
+      <h2 id="year-heading" className="section-label">연말 결산 카드</h2>
+      {year ? (
+        <>
+          <div className="year-stats">
+            <div><small>재생 횟수</small><strong>{year.plays || 0}회</strong></div>
+            <div><small>감상 시간</small><strong>{formatListen(year.totalMs || 0)}</strong></div>
+            <div><small>활동한 달</small><strong>{year.months || 0}개월</strong></div>
+          </div>
+          {year.topSongs?.length > 0 && (
+            <div className="report-block">
+              <small>{year.year}년 최다 재생 곡</small>
+              <ol>{year.topSongs.slice(0, 5).map((item, index) => (
+                <li key={index}><span>{item.title}<em>{item.artist || '가수 미상'}</em></span><b>{item.plays}회</b></li>
+              ))}</ol>
+            </div>
+          )}
+          {failed && <p className="theme-hint">공유 카드를 만들지 못했습니다. 다시 시도해 주세요.</p>}
+          <button type="button" className="text-button backup-now" onClick={share}>공유 카드 만들기 · 저장/공유</button>
+          <p className="theme-hint">720×960 JPEG 카드를 만들어 공유 화면을 열고 Downloads/YoutubeMusicMate에도 저장합니다.</p>
+        </>
+      ) : <p className="theme-hint">청취 리포트를 불러오면 올해 결산 카드를 만들 수 있습니다.</p>}
     </section>
   );
 }
@@ -383,6 +669,16 @@ export function SettingsScreen({ state, song }) {
             <Volume2 size={14} aria-hidden="true" /> {state.normalizeVolume ? '켜짐' : '꺼짐'}
           </button>
         </div>
+        <h3 className="theme-sub">Wi-Fi에서만 다운로드</h3>
+        <p className="theme-hint">모바일 데이터 사용을 막고 Wi-Fi에 연결됐을 때만 다운로드를 시작합니다. 연결되면 자동으로 이어서 받습니다.</p>
+        <div className="effect-chips">
+          <button type="button"
+            className={`effect-chip ${state.wifiOnlyDownloads ? 'selected' : ''}`}
+            aria-pressed={Boolean(state.wifiOnlyDownloads)}
+            onClick={() => send('setWifiOnlyDownloads', { value: !state.wifiOnlyDownloads })}>
+            <Wifi size={14} aria-hidden="true" /> {state.wifiOnlyDownloads ? 'Wi-Fi 전용 켜짐' : 'Wi-Fi 전용 꺼짐'}
+          </button>
+        </div>
         <h3 className="theme-sub">기존 곡 일괄 변환</h3>
         <p className="theme-hint">이미 받아 둔 곡에 현재 음질과 음량 정규화를 다시 적용합니다. 재생 중인 곡은 건너뛰며, 나중에 다시 실행하면 변환됩니다.</p>
         {reencode.running ? (
@@ -402,6 +698,8 @@ export function SettingsScreen({ state, song }) {
         {!reencode.running && outdated === 0 && <p className="theme-hint">모든 곡에 현재 설정이 적용되어 있습니다.</p>}
       </section>
 
+      <EqualizerPanel value={state.equalizerPreset || 'flat'} />
+
       <StoragePanel storage={storage} scanning={Boolean(storage.scanning)} busy={Boolean(reencode.running)} />
 
       <section className="panel backup-panel" aria-labelledby="backup-heading">
@@ -418,14 +716,21 @@ export function SettingsScreen({ state, song }) {
           지금 백업
         </button>
         <p className="theme-hint">마지막 백업: {lastBackup}</p>
+      {state.cloudBackupEnabled && <p className="theme-hint">클라우드 자동 업로드가 켜져 있어 “지금 백업”도 WebDAV로 업로드됩니다.</p>}
       </section>
+
+      <CloudBackupPanel state={state} />
+      <CoverFillPanel coverFill={state.coverFill} />
+      <FolderMigrationPanel state={state} />
 
       <CleanupPanel cleanup={cleanup} />
       <ReportPanel report={state.report} />
+      <YearSummaryPanel report={state.report} />
 
       <section className="panel watch-panel" aria-labelledby="watch-heading">
         <h2 id="watch-heading" className="section-label">갤럭시 워치 연동</h2>
-        <p className="theme-hint">Wear OS 워치용 MusicMate 앱을 설치하면 워치에서 재생/일시정지, 이전·다음 곡, 셔플·반복, 즐겨찾기, 차플리 저장, 빠른 재생과 플레이리스트를 바로 실행할 수 있습니다. 빠른 재생을 누르면 폰 앱이 꺼져 있을 때 자동으로 폰 앱을 엽니다.</p>
+        <p className="theme-hint">Wear OS 워치용 MusicMate 앱을 설치하면 워치에서 재생/일시정지, 이전·다음 곡, 셔플·반복, 즐겨찾기, 차플리 저장, 음량 조절, 곡 검색, 대기열 확인, 취침 타이머 설정, 빠른 재생과 플레이리스트를 사용할 수 있습니다. 빠른 재생을 누르면 폰 앱이 꺼져 있을 때 자동으로 폰 앱을 엽니다.</p>
+        <p className="theme-hint">워치 앱은 실행할 때 GitHub의 워치용 새 버전을 확인해 업데이트 버튼을 표시하고, Wear OS 타일에서 현재 곡과 이전/재생/다음 버튼을 제공합니다.</p>
         <p className="theme-hint">Galaxy Watch4 이상(Wear OS)에서 동작하며, 배포된 워치용 APK를 워치에 설치한 뒤 블루투스로 폰과 연결해 사용하세요.</p>
       </section>
 

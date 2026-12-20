@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:padding="12dp"
+    android:background="@drawable/widget_bg">
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:orientation="vertical"
+        android:gravity="center_vertical">
+        <TextView
+            android:id="@+id/widget_title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:singleLine="true"
+            android:ellipsize="end"
+            android:textColor="#FFF7FA"
+            android:textSize="14sp"
+            android:textStyle="bold"
+            android:text="MusicMate" />
+        <TextView
+            android:id="@+id/widget_artist"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:singleLine="true"
+            android:ellipsize="end"
+            android:textColor="#C7B6C4"
+            android:textSize="11sp"
+            android:text="재생할 곡을 선택하세요" />
+    </LinearLayout>
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center">
+        <ImageButton
+            android:id="@+id/widget_prev"
+            android:layout_width="44dp"
+            android:layout_height="40dp"
+            android:background="@android:color/transparent"
+            android:contentDescription="이전 곡"
+            android:src="@drawable/widget_prev" />
+        <ImageButton
+            android:id="@+id/widget_play"
+            android:layout_width="48dp"
+            android:layout_height="40dp"
+            android:background="@android:color/transparent"
+            android:contentDescription="재생 또는 일시정지"
+            android:src="@drawable/widget_play" />
+        <ImageButton
+            android:id="@+id/widget_next"
+            android:layout_width="44dp"
+            android:layout_height="40dp"
+            android:background="@android:color/transparent"
+            android:contentDescription="다음 곡"
+            android:src="@drawable/widget_next" />
+    </LinearLayout>
+</LinearLayout>

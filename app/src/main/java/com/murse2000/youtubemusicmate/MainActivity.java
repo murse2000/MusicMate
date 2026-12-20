@@ -5,10 +5,14 @@ import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ContentValues;
 import android.content.Intent;
 import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Bundle;
+import android.provider.MediaStore;
+import android.provider.OpenableColumns;
+import android.util.Base64;
 import android.view.WindowInsets;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceRequest;
@@ -18,6 +22,7 @@ import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.Toast;
 
+import androidx.core.content.FileProvider;
 import androidx.media3.common.util.UnstableApi;
 
 import org.json.JSONException;
@@ -25,6 +30,8 @@ import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -48,6 +55,10 @@ public final class MainActivity extends Activity {
     private static final int LYRICS_REQUEST = 3;
     private static final int EXPORT_REQUEST = 4;
     private static final int IMPORT_REQUEST = 5;
+    private static final int M3U_IMPORT_REQUEST = 6;
+    private static final int M3U_EXPORT_REQUEST = 7;
+    private static final int COVER_REQUEST = 8;
+    private static final int MIGRATE_FOLDER_REQUEST = 9;
 
     private WebView page;
     private AlertDialog exitDialog;
@@ -67,6 +78,9 @@ public final class MainActivity extends Activity {
     private String requestedLyricId = "";
     private int lyricRequest;
     private Future<?> lyricTask;
+    private String coverImportId = "";
+    private String m3uExportPlaylistId = "";
+    private JSONObject pendingImportData;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -233,6 +247,14 @@ public final class MainActivity extends Activity {
             writeBackup(data.getData());
         } else if (requestCode == IMPORT_REQUEST && data.getData() != null) {
             readBackup(data.getData());
+        } else if (requestCode == M3U_IMPORT_REQUEST && data.getData() != null) {
+            readM3u(data.getData());
+        } else if (requestCode == M3U_EXPORT_REQUEST && data.getData() != null) {
+            writeM3u(data.getData());
+        } else if (requestCode == COVER_REQUEST && data.getData() != null) {
+            session.updateCoverFromUri(coverImportId, data.getData());
+        } else if (requestCode == MIGRATE_FOLDER_REQUEST && data.getData() != null) {
+            session.migrateToFolder(data.getData(), data.getFlags());
         }
     }
 
@@ -350,6 +372,7 @@ public final class MainActivity extends Activity {
     }
 
     private void readBackup(Uri uri) {
+        final String fileName = displayNameOf(uri);
         new Thread(() -> {
             try {
                 ByteArrayOutputStream content = new ByteArrayOutputStream();
@@ -363,11 +386,180 @@ public final class MainActivity extends Activity {
                     }
                 }
                 JSONObject data = new JSONObject(content.toString(StandardCharsets.UTF_8.name()));
-                session.importBackupData(data);
+                JSONObject preview = library.previewImport(data);
+                preview.put("fileName", fileName);
+                pendingImportData = data;
+                runOnUiThread(() -> sendToPage("renderImportPreview", preview.toString()));
             } catch (Exception e) {
                 runOnUiThread(() -> Toast.makeText(this, "백업 파일을 읽을 수 없습니다.", Toast.LENGTH_SHORT).show());
             }
         }, "musicmate-import-backup-read").start();
+    }
+
+    private void chooseM3uImport() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("*/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivityForResult(intent, M3U_IMPORT_REQUEST);
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, "이 기기에서 파일 선택기를 열 수 없습니다.", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void chooseM3uExport(String playlistId) {
+        m3uExportPlaylistId = playlistId == null ? "" : playlistId;
+        String name = "MusicMate-all";
+        if (!m3uExportPlaylistId.isEmpty()) {
+            AudioLibrary.Playlist list = library.playlist(m3uExportPlaylistId);
+            if (list == null) return;
+            name = list.name().replaceAll("[\\\\/:*?\"<>|]", "_");
+        }
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("audio/x-mpegurl").putExtra(Intent.EXTRA_TITLE, name + ".m3u")
+                .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        try {
+            startActivityForResult(intent, M3U_EXPORT_REQUEST);
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, "이 기기에서 파일 선택기를 열 수 없습니다.", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void writeM3u(Uri uri) {
+        final String playlistId = m3uExportPlaylistId;
+        new Thread(() -> {
+            try {
+                List<AudioLibrary.Song> songs;
+                String name;
+                if (playlistId == null || playlistId.isEmpty()) {
+                    songs = library.snapshot();
+                    name = "전체 곡";
+                } else {
+                    AudioLibrary.Playlist list = library.playlist(playlistId);
+                    songs = library.playlistSongs(playlistId);
+                    name = list == null ? "플레이리스트" : list.name();
+                }
+                String text = M3u.build(this, name, songs);
+                try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+                    if (out == null) throw new IOException("파일을 열 수 없습니다.");
+                    out.write(text.getBytes(StandardCharsets.UTF_8));
+                }
+                final int count = songs.size();
+                runOnUiThread(() -> Toast.makeText(this, "M3U를 내보냈습니다 (" + count + "곡).", Toast.LENGTH_SHORT).show());
+            } catch (Exception e) {
+                runOnUiThread(() -> Toast.makeText(this, "M3U를 내보내지 못했습니다.", Toast.LENGTH_SHORT).show());
+            }
+        }, "musicmate-export-m3u").start();
+    }
+
+    private void readM3u(Uri uri) {
+        final String fallback = stripExtension(displayNameOf(uri));
+        new Thread(() -> {
+            try {
+                ByteArrayOutputStream content = new ByteArrayOutputStream();
+                try (InputStream in = getContentResolver().openInputStream(uri)) {
+                    if (in == null) throw new IOException("파일을 열 수 없습니다.");
+                    byte[] buffer = new byte[8192];
+                    int count;
+                    while ((count = in.read(buffer)) != -1) {
+                        if (content.size() + count > 4 * 1024 * 1024) throw new IOException("M3U 파일이 너무 큽니다.");
+                        content.write(buffer, 0, count);
+                    }
+                }
+                JSONObject result = session.importM3uSync(content.toString(StandardCharsets.UTF_8.name()), fallback);
+                final String id = result.optString("playlistId", "");
+                final int matched = result.optInt("matched", 0);
+                final int total = result.optInt("total", 0);
+                runOnUiThread(() -> {
+                    if (id.isEmpty()) {
+                        Toast.makeText(this, "M3U에서 일치하는 곡을 찾지 못했습니다.", Toast.LENGTH_SHORT).show();
+                    } else {
+                        Toast.makeText(this, "M3U 가져오기: " + matched + "/" + total + "곡 일치", Toast.LENGTH_SHORT).show();
+                        sendToPage("playlistSaved", id);
+                    }
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> Toast.makeText(this, "M3U 파일을 읽을 수 없습니다.", Toast.LENGTH_SHORT).show());
+            }
+        }, "musicmate-import-m3u").start();
+    }
+
+    private void chooseCover(String id) {
+        if (library.find(id) == null) return;
+        coverImportId = id;
+        Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*")
+                .addCategory(Intent.CATEGORY_OPENABLE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivityForResult(picker, COVER_REQUEST);
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, "이 기기에서 이미지 선택기를 열 수 없습니다.", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void chooseMigrateFolder() {
+        if (session.isBusy()) return;
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+        try {
+            startActivityForResult(intent, MIGRATE_FOLDER_REQUEST);
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, "이 기기에서 저장 폴더 선택기를 열 수 없습니다.", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private String displayNameOf(Uri uri) {
+        if (uri == null) return "";
+        try (android.database.Cursor cursor = getContentResolver().query(uri,
+                new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) {
+                String name = cursor.getString(0);
+                if (name != null) return name;
+            }
+        } catch (RuntimeException ignored) { }
+        String last = uri.getLastPathSegment();
+        return last == null ? "" : last;
+    }
+
+    private static String stripExtension(String name) {
+        if (name == null) return "";
+        int dot = name.lastIndexOf('.');
+        return dot > 0 ? name.substring(0, dot) : name;
+    }
+
+    private void shareCard(JSONObject data) {
+        try {
+            String url = data.optString("dataUrl", "");
+            int comma = url.indexOf(',');
+            if (comma < 0) return;
+            byte[] bytes = Base64.decode(url.substring(comma + 1), Base64.DEFAULT);
+            File dir = new File(getCacheDir(), "share");
+            if (!dir.exists() && !dir.mkdirs()) throw new IOException("공유 폴더를 만들지 못했습니다.");
+            File file = new File(dir, "musicmate-year-card.jpg");
+            try (FileOutputStream out = new FileOutputStream(file)) {
+                out.write(bytes);
+            }
+            try {
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.Downloads.DISPLAY_NAME, "musicmate-" + data.optInt("year", 2026) + "-summary.jpg");
+                values.put(MediaStore.Downloads.MIME_TYPE, "image/jpeg");
+                values.put(MediaStore.Downloads.RELATIVE_PATH, "Download/YoutubeMusicMate/");
+                Uri saved = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (saved != null) {
+                    try (OutputStream out = getContentResolver().openOutputStream(saved, "w")) {
+                        if (out != null) out.write(bytes);
+                    }
+                }
+            } catch (Exception ignored) { }
+            Uri uri = FileProvider.getUriForFile(this, BuildConfig.APPLICATION_ID + ".share", file);
+            Intent send = new Intent(Intent.ACTION_SEND).setType("image/jpeg").putExtra(Intent.EXTRA_STREAM, uri);
+            String caption = data.optString("text", "");
+            if (!caption.isEmpty()) send.putExtra(Intent.EXTRA_TEXT, caption);
+            send.setClipData(ClipData.newRawUri("", uri));
+            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(send, "결산 카드 공유"));
+        } catch (Exception e) {
+            Toast.makeText(this, "공유 카드를 만들지 못했습니다.", Toast.LENGTH_SHORT).show();
+        }
     }
 
     private void importLyrics(String id, Uri uri) {
@@ -433,7 +625,8 @@ public final class MainActivity extends Activity {
     private final class AppBridge {
         @JavascriptInterface
         public void send(String command, String payload) {
-            if (payload == null || payload.length() > 262_144 || command == null) return;
+            int maxPayload = "shareYearCard".equals(command) ? 2_500_000 : 262_144;
+            if (payload == null || payload.length() > maxPayload || command == null) return;
             runOnUiThread(() -> {
                 if (page == null) return;
                 try {
@@ -457,16 +650,52 @@ public final class MainActivity extends Activity {
                         case "cancelDownload" -> session.cancelDownload(data.optString("id"));
                         case "cancelAllDownloads" -> session.cancelAllDownloads();
                         case "clearQueue" -> session.clearQueue();
+                        case "pauseDownloads" -> session.pauseDownloads(true);
+                        case "resumeDownloads" -> session.pauseDownloads(false);
+                        case "moveDownload" -> session.moveDownload(data.optString("id"), data.optInt("direction", 0));
+                        case "retryDownload" -> session.retryDownload(data.optString("id"));
+                        case "setWifiOnlyDownloads" -> session.setWifiOnlyDownloads(data.optBoolean("value", false));
                         case "setAaTheme" -> session.setAaTheme(data.optString("theme"));
                         case "setBgEffect" -> session.setBgEffect(data.optString("effect"));
                         case "setDownloadQuality" -> session.setDownloadQuality(data.optString("value"));
                         case "setNormalizeVolume" -> session.setNormalizeVolume(data.optBoolean("value", true));
+                        case "setEqualizerPreset" -> session.setEqualizerPreset(data.optString("value"));
                         case "setAutoBackup" -> session.setAutoBackup(data.optBoolean("value", true));
                         case "backupNow" -> session.backupNow();
+                        case "saveCloudBackup" -> session.saveCloudBackup(data);
+                        case "fillMissingCovers" -> session.fillMissingCovers();
+                        case "cancelCoverFill" -> session.cancelCoverFill();
+                        case "pickCover" -> chooseCover(data.optString("id"));
                         case "reencodeLibrary" -> session.reencodeLibrary();
                         case "cancelReencode" -> session.cancelReencode();
                         case "reencodeBatch" -> session.reencodeBatch(data);
-                        case "setSleepTimer" -> session.setSleepTimer(data.optInt("minutes", 0));
+                        case "setSleepTimer" -> session.setSleepTimer(data);
+                        case "lyricsOffsetDelta" -> session.changeLyricsOffset(data.optInt("delta", 0));
+                        case "lyricsOffsetSet" -> session.setLyricsOffset(data.optInt("value", 0));
+                        case "queueNext" -> {
+                            String id = data.optString("id");
+                            if (library.find(id) != null) playback.playNext(id);
+                        }
+                        case "saveQueuePlaylist" -> {
+                            String id = library.savePlaylist("", data.optString("name"), data.optJSONArray("ids"));
+                            Toast.makeText(MainActivity.this, id == null ? "플레이리스트를 저장하지 못했습니다."
+                                    : "현재 대기열을 플레이리스트로 저장했습니다.", Toast.LENGTH_SHORT).show();
+                        }
+                        case "abSetA" -> playback.setLoopA();
+                        case "abSetB" -> playback.setLoopB();
+                        case "abClear" -> playback.clearLoop();
+                        case "exportM3u" -> chooseM3uExport(data.optString("playlistId", ""));
+                        case "importM3u" -> chooseM3uImport();
+                        case "migrateFolder" -> chooseMigrateFolder();
+                        case "migrateDefaultFolder" -> session.migrateToFolder(null, 0);
+                        case "cancelMigration" -> session.cancelMigration();
+                        case "confirmImportBackup" -> {
+                            JSONObject pending = pendingImportData;
+                            pendingImportData = null;
+                            if (pending != null) session.importBackupData(pending);
+                        }
+                        case "cancelImportBackup" -> pendingImportData = null;
+                        case "shareYearCard" -> shareCard(data);
                         case "scanStorage" -> session.scanStorage();
                         case "shrinkHighBitrate" -> session.shrinkHighBitrate();
                         case "setFavoritesBatch" -> session.setFavoritesBatch(data);

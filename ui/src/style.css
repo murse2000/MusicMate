@@ -609,6 +609,63 @@ body.xmas-theme .app-frame::after {
 .storage-large li em { font-style: normal; color: var(--muted); margin-left: 6px; }
 .storage-large li b { flex: none; font-weight: 600; color: var(--muted); }
 
+/* 재생 편의: 구간 반복·가사 오프셋·대기열 저장 */
+.player-extras { display: grid; gap: 6px; margin: 8px 0 2px; }
+.extra-group { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.extra-label { font-size: 11px; color: var(--muted); margin-right: 2px; }
+.extra-chip {
+  border: 1px solid var(--stroke); background: #ffffff0d; color: #e3cbd8; border-radius: 99px;
+  padding: 5px 10px; font-size: 11px; font-weight: 700;
+}
+.extra-chip.active { color: #291322; background: #ff9cba; border-color: #ff9cba; }
+.extra-chip:disabled { opacity: 0.4; }
+.extra-value { font-size: 11px; color: #ffd4e4; min-width: 46px; text-align: center; font-variant-numeric: tabular-nums; }
+.queue-save-row { display: flex; justify-content: flex-end; margin-bottom: 6px; }
+
+/* 백업 가져오기 미리보기 */
+.import-card { width: min(360px, 100%); }
+.import-summary { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 4px; text-align: left; }
+.import-summary li {
+  display: flex; justify-content: space-between; gap: 10px; font-size: 13px; color: var(--muted);
+  padding: 5px 2px; border-bottom: 1px solid #ffffff12;
+}
+.import-summary li strong { color: #fff4fa; }
+.import-card .theme-hint { margin-top: 10px; }
+
+/* 다운로드 대기열 제어 */
+.queue-notice {
+  font-size: 12px; color: #ffd4e4; background: #ff9cba14; border: 1px solid #ff9cba33;
+  border-radius: 12px; padding: 8px 10px; margin: 6px 0;
+}
+.queue-order-btn { flex: none; width: 34px; min-height: 40px; color: #ffd4e4; font-size: 15px; font-weight: 700; }
+.queue-order-btn:disabled { opacity: 0.3; }
+.backup-row { flex-wrap: wrap; }
+.playlist-export-row { display: flex; justify-content: flex-end; margin: -6px 0 10px; }
+.playlist-export-row .text-button { padding: 0 4px; }
+
+/* 설정: 이퀄라이저·클라우드·커버·폴더 이전·연말 결산 */
+.equalizer-panel, .cloud-panel, .cover-panel, .migration-panel, .year-panel { padding: 17px; margin-bottom: 13px; }
+.equalizer-panel .section-label, .cloud-panel .section-label, .cover-panel .section-label,
+.migration-panel .section-label, .year-panel .section-label { display: flex; align-items: center; gap: 7px; margin-bottom: 8px; }
+.settings-form { display: grid; gap: 9px; margin-top: 10px; }
+.settings-field { display: grid; gap: 5px; font-size: 12px; color: var(--muted); min-width: 0; }
+.settings-field input {
+  min-width: 0; width: 100%; border: 1px solid #ffe2f024; border-radius: 11px;
+  background: #100c1575; padding: 10px 11px; color: #fff6fa; font-size: 14px;
+}
+.settings-field input:focus { border-color: #ffabc5; outline: none; }
+.settings-field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.sleep-status strong.sleep-end-song { font-size: 16px; }
+.sleep-custom { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 12px; color: var(--muted); }
+.sleep-custom input {
+  width: 82px; border: 1px solid #ffe2f024; border-radius: 10px; background: #100c1575;
+  padding: 8px 9px; color: #fff6fa; font-size: 13px;
+}
+.year-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 10px 0 12px; }
+.year-stats div { border: 1px solid #ffffff14; border-radius: 14px; padding: 10px; background: #ffffff06; display: grid; gap: 4px; }
+.year-stats small { font-size: 11px; color: var(--muted); }
+.year-stats strong { font-size: 15px; color: #fff4fa; overflow-wrap: anywhere; }
+
 @media (min-width: 720px) {
   .home-frame .layout { max-width: 940px; }
   .player-layout { grid-template-columns: 1.16fr 1fr; align-items: center; gap: 21px; }

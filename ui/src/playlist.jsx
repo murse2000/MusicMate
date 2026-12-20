@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowDown, ArrowLeft, ArrowUp, AudioLines, Check, ChevronRight, Disc3, Heart, ListMusic,
+  ArrowDown, ArrowLeft, ArrowUp, AudioLines, Check, ChevronRight, Disc3, Heart, Image, ListMusic, ListPlus,
   Music2, Pencil, Play, Plus, Search, Sparkles, Trash2, UserRound, X,
 } from 'lucide-react';
 import { Cover, durationText, send } from './music-ui';
@@ -197,6 +197,8 @@ function LibraryView({ library, playback, savedPlaylist, lyricsCandidates, lyric
       {!activeDetail && <div className="backup-row">
         <button type="button" className="text-button" onClick={() => send('exportLibrary')}>백업 내보내기</button>
         <button type="button" className="text-button" onClick={() => send('importLibrary')}>백업 가져오기</button>
+        <button type="button" className="text-button" onClick={() => send('importM3u')}>M3U 가져오기</button>
+        <button type="button" className="text-button" onClick={() => send('exportM3u', { playlistId: '' })}>전체 M3U</button>
       </div>}
       {!activeDetail && <button type="button" className="add-playlist" onClick={newPlaylist}>
         <span className="song-icon"><Plus size={18} aria-hidden="true" /></span><span>새 플레이리스트</span>
@@ -205,6 +207,11 @@ function LibraryView({ library, playback, savedPlaylist, lyricsCandidates, lyric
       {activeDetail && scopedTracks.length > 0 && <GlassButton size="lg" className="play-all" material="tinted" pull={false}
         disabled={!playback.ready} icon={<Play aria-hidden="true" />} iconPosition="start"
         onClick={() => play(scopedTracks[0].id)}>전체 재생</GlassButton>}
+      {list && <div className="playlist-export-row">
+        <button type="button" className="text-button" onClick={() => send('exportM3u', { playlistId: list.id })}>
+          이 플레이리스트 M3U 내보내기
+        </button>
+      </div>}
       {playback.message && <p className="playlist-message" role="status">{playback.message}</p>}
 
       {selecting && (
@@ -263,10 +270,16 @@ function LibraryView({ library, playback, savedPlaylist, lyricsCandidates, lyric
             <h2>{actionSong.title}</h2>
             <p>{actionSong.artist || '가수 미상'}</p>
             <div className="song-action-list">
+              <button type="button" onClick={() => { send('queueNext', { id: actionSong.id }); setActionSong(null); }}>
+                <ListPlus size={18} aria-hidden="true" /> 다음에 재생
+              </button>
               <button type="button" onClick={() => {
                 setTagEdit({ id: actionSong.id, title: actionSong.title, artist: actionSong.artist || '', album: actionSong.album || '' });
                 setActionSong(null);
               }}><Pencil size={18} aria-hidden="true" /> 태그 정보 수정</button>
+              <button type="button" onClick={() => { send('pickCover', { id: actionSong.id }); setActionSong(null); }}>
+                <Image size={18} aria-hidden="true" /> 커버 변경
+              </button>
               <button type="button" className="danger" onClick={() => { setDeleteSong(actionSong); setActionSong(null); }}>
                 <Trash2 size={18} aria-hidden="true" /> 파일 삭제
               </button>

@@ -31,9 +31,29 @@ const MemoSettingsScreen = memo(SettingsScreen, (prev, next) =>
   && prev.state.autoBackup === next.state.autoBackup && prev.state.lastBackupAt === next.state.lastBackupAt
   && prev.state.reencodeOutdated === next.state.reencodeOutdated
   && prev.state.storage === next.state.storage
+  && prev.state.wifiOnlyDownloads === next.state.wifiOnlyDownloads
+  && prev.state.equalizerPreset === next.state.equalizerPreset
+  && prev.state.coverFill?.running === next.state.coverFill?.running
+  && prev.state.coverFill?.done === next.state.coverFill?.done
+  && prev.state.coverFill?.total === next.state.coverFill?.total
+  && prev.state.coverFill?.applied === next.state.coverFill?.applied
+  && prev.state.coverFill?.failed === next.state.coverFill?.failed
+  && prev.state.migration?.running === next.state.migration?.running
+  && prev.state.migration?.done === next.state.migration?.done
+  && prev.state.migration?.total === next.state.migration?.total
+  && prev.state.migration?.applied === next.state.migration?.applied
+  && prev.state.migration?.failed === next.state.migration?.failed
+  && prev.state.migration?.message === next.state.migration?.message
+  && prev.state.cloudBackupEnabled === next.state.cloudBackupEnabled
+  && prev.state.webdavUrl === next.state.webdavUrl
+  && prev.state.webdavUser === next.state.webdavUser
+  && prev.state.hasWebdavPassword === next.state.hasWebdavPassword
+  && prev.state.lastCloudBackupAt === next.state.lastCloudBackupAt
+  && prev.state.lastCloudBackupStatus === next.state.lastCloudBackupStatus
   && prev.state.sleepTimer?.active === next.state.sleepTimer?.active
   && prev.state.sleepTimer?.minutes === next.state.sleepTimer?.minutes
   && prev.state.sleepTimer?.endsAt === next.state.sleepTimer?.endsAt
+  && prev.state.sleepTimer?.stopAfterSong === next.state.sleepTimer?.stopAfterSong
   && prev.state.reencode?.running === next.state.reencode?.running
   && prev.state.reencode?.done === next.state.reencode?.done
   && prev.state.reencode?.total === next.state.reencode?.total);
@@ -44,6 +64,7 @@ function App() {
   const [playback, setPlayback] = useState({});
   const [lyrics, setLyrics] = useState({});
   const [savedPlaylist, setSavedPlaylist] = useState('');
+  const [importPreview, setImportPreview] = useState(null);
   const [exitShow, setExitShow] = useState(false);
   const download = useDownload();
 
@@ -53,6 +74,7 @@ function App() {
     window.renderPlayback = (payload) => setPlayback(JSON.parse(payload));
     window.renderLyrics = (payload) => setLyrics(JSON.parse(payload));
     window.lyricsImportError = (importError) => setLyrics((current) => ({ ...current, importError }));
+    window.renderImportPreview = (payload) => setImportPreview(JSON.parse(payload));
     window.playlistSaved = (id) => setSavedPlaylist({ id });
     window.showMusicMateTab = (next) => { if (tabs.some((tab) => tab.value === next)) setTab(next); };
     window.MusicMateExit = { show: () => { setExitShow(true); return true; } };
@@ -63,6 +85,7 @@ function App() {
       delete window.renderPlayback;
       delete window.renderLyrics;
       delete window.lyricsImportError;
+      delete window.renderImportPreview;
       delete window.playlistSaved;
       delete window.showMusicMateTab;
       delete window.MusicMateExit;
@@ -175,7 +198,8 @@ function App() {
           <span className="brand-icon"><AudioLines size={19} strokeWidth={1.8} /></span>
           <span>Youtube<span className="brand-light">MusicMate</span></span>
         </header>
-        {tab === 'home' && <Player library={library} playback={playback} lyrics={lyrics} navigate={setTab} />}
+        {tab === 'home' && <Player library={library} playback={playback} lyrics={lyrics} navigate={setTab}
+          lyricsOffset={download.state.lyricsOffsetMs || 0} />}
         <div hidden={tab !== 'playlist'}><Library library={library} playback={playback} savedPlaylist={savedPlaylist}
           lyricsCandidates={download.state.lyricsCandidates} lyricsSearching={download.state.lyricsSearching}
           bulkLyrics={download.state.bulkLyrics} /></div>
@@ -183,6 +207,29 @@ function App() {
         {tab === 'settings' && <MemoSettingsScreen state={download.state}
           song={library.songs.find(song => song.id === (playback.id || playback.lastId)) || library.songs[0]} />}
       </main>
+      {importPreview && (
+        <div className="exit-overlay" onClick={() => { setImportPreview(null); send('cancelImportBackup'); }}>
+          <div className="exit-card import-card" role="dialog" aria-modal="true" aria-label="백업 가져오기 확인"
+            onClick={(event) => event.stopPropagation()}>
+            <span className="exit-icon"><ListMusic size={22} aria-hidden="true" /></span>
+            <h2>백업 가져오기</h2>
+            <p>{importPreview.fileName || '선택한 백업 파일'}</p>
+            <ul className="import-summary">
+              <li><span>새로 추가할 곡</span><strong>{importPreview.newSongs}곡</strong></li>
+              <li><span>통계만 갱신할 곡</span><strong>{importPreview.updatedSongs}곡</strong></li>
+              <li><span>이미 있는 곡</span><strong>{importPreview.existingSongs}곡</strong></li>
+              <li><span>새 플레이리스트</span><strong>{importPreview.newPlaylists}개</strong></li>
+              <li><span>갱신할 플레이리스트</span><strong>{importPreview.updatedPlaylists}개</strong></li>
+              <li><span>즐겨찾기 추가</span><strong>{importPreview.favoritesAdded}곡</strong></li>
+            </ul>
+            <p className="theme-hint">가져오기 전에 현재 라이브러리를 자동으로 백업합니다.</p>
+            <div className="exit-actions">
+              <button type="button" onClick={() => { setImportPreview(null); send('cancelImportBackup'); }}>취소</button>
+              <button type="button" className="exit-confirm" onClick={() => { setImportPreview(null); send('confirmImportBackup'); }}>가져오기</button>
+            </div>
+          </div>
+        </div>
+      )}
       {exitShow && (
         <div className="exit-overlay" role="alertdialog" aria-modal="true" aria-label="앱 종료 확인">
           <div className="exit-card">

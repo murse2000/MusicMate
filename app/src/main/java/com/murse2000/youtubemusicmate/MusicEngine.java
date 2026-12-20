@@ -438,13 +438,17 @@ final class MusicEngine {
     }
 
     Uri retag(Uri sourceUri, Track edited, String lyricsOverride) throws Exception {
+        return retag(sourceUri, edited, lyricsOverride, null);
+    }
+
+    Uri retag(Uri sourceUri, Track edited, String lyricsOverride, byte[] coverOverride) throws Exception {
         initialize();
         checkCancellation();
         TrackDetails details = new TrackDetails(context);
         AudioLibrary.Song probe = new AudioLibrary.Song(
                 "retag-" + sourceUri.hashCode(), sourceUri, edited.title(), edited.artist(), edited.album(), 0, 0,
                 false, false, 0, 0);
-        byte[] cover = details.artwork(probe);
+        byte[] cover = coverOverride != null ? coverOverride : details.artwork(probe);
         String lyricsText = lyricsOverride != null ? lyricsOverride : details.lyrics(sourceUri);
         Track withCover = new Track(edited.url(), edited.title(), edited.artist(), edited.album(),
                 edited.duration(), cover.length == 0 ? null : cover, "");

@@ -20,6 +20,7 @@ import org.json.JSONObject;
 
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.text.Normalizer;
 import java.time.Instant;
 import java.time.YearMonth;
 import java.time.ZoneId;
@@ -244,12 +245,25 @@ final class AudioLibrary {
     // 월별 청취 리포트: 재생 횟수, 총 재생 시간, 최다 곡/가수.
     synchronized JSONObject usageReport() throws JSONException {
         Map<String, MonthBucket> months = new java.util.TreeMap<>(Collections.reverseOrder());
+        int currentYear = java.time.Year.now().getValue();
+        int yearPlays = 0;
+        long yearMs = 0;
+        Set<String> yearMonths = new HashSet<>();
+        Map<String, SongCount> yearSongs = new HashMap<>();
+        Map<String, ArtistCount> yearArtists = new HashMap<>();
         for (PlayEvent event : playLog) {
-            String key = YearMonth.from(Instant.ofEpochMilli(event.at()).atZone(ZoneId.systemDefault())).toString();
+            YearMonth yearMonth = YearMonth.from(Instant.ofEpochMilli(event.at()).atZone(ZoneId.systemDefault()));
+            String key = yearMonth.toString();
             MonthBucket bucket = months.computeIfAbsent(key, MonthBucket::new);
             long duration = Math.max(0, event.durationMs());
             bucket.plays++;
             bucket.totalMs += duration;
+            boolean inYear = yearMonth.getYear() == currentYear;
+            if (inYear) {
+                yearPlays++;
+                yearMs += duration;
+                yearMonths.add(key);
+            }
             Song song = songs.get(event.songId());
             if (song == null) continue;
             SongCount songCount = bucket.songs.computeIfAbsent(song.id(),
@@ -260,6 +274,15 @@ final class AudioLibrary {
             ArtistCount artistCount = bucket.artists.computeIfAbsent(artistName, ArtistCount::new);
             artistCount.plays++;
             artistCount.totalMs += duration;
+            if (inYear) {
+                SongCount yearSong = yearSongs.computeIfAbsent(song.id(),
+                        id -> new SongCount(song.title(), song.artist()));
+                yearSong.plays++;
+                yearSong.totalMs += duration;
+                ArtistCount yearArtist = yearArtists.computeIfAbsent(artistName, ArtistCount::new);
+                yearArtist.plays++;
+                yearArtist.totalMs += duration;
+            }
         }
         JSONArray reportMonths = new JSONArray();
         for (MonthBucket bucket : months.values()) {
@@ -288,7 +311,28 @@ final class AudioLibrary {
                     .put("plays", bucket.plays).put("totalMs", bucket.totalMs)
                     .put("topSongs", songsJson).put("topArtists", artistsJson));
         }
-        return new JSONObject().put("months", reportMonths).put("events", playLog.size());
+        List<SongCount> topYearSongs = new ArrayList<>(yearSongs.values());
+        topYearSongs.sort(Comparator.comparingInt((SongCount c) -> -c.plays)
+                .thenComparing(c -> -c.totalMs).thenComparing(c -> c.title));
+        JSONArray yearSongJson = new JSONArray();
+        for (int i = 0; i < Math.min(5, topYearSongs.size()); i++) {
+            SongCount c = topYearSongs.get(i);
+            yearSongJson.put(new JSONObject().put("title", c.title).put("artist", c.artist)
+                    .put("plays", c.plays).put("totalMs", c.totalMs));
+        }
+        List<ArtistCount> topYearArtists = new ArrayList<>(yearArtists.values());
+        topYearArtists.sort(Comparator.comparingInt((ArtistCount c) -> -c.plays)
+                .thenComparing(c -> -c.totalMs).thenComparing(c -> c.name));
+        JSONArray yearArtistJson = new JSONArray();
+        for (int i = 0; i < Math.min(5, topYearArtists.size()); i++) {
+            ArtistCount c = topYearArtists.get(i);
+            yearArtistJson.put(new JSONObject().put("name", c.name)
+                    .put("plays", c.plays).put("totalMs", c.totalMs));
+        }
+        JSONObject yearJson = new JSONObject().put("year", currentYear).put("plays", yearPlays)
+                .put("totalMs", yearMs).put("months", yearMonths.size())
+                .put("topSongs", yearSongJson).put("topArtists", yearArtistJson);
+        return new JSONObject().put("months", reportMonths).put("events", playLog.size()).put("year", yearJson);
     }
 
     private static final class MonthBucket {
@@ -384,6 +428,7 @@ final class AudioLibrary {
             for (Song song : songs.values()) {
                 JSONObject row = song.toJson(false);
                 row.put("needsEncode", !signature.equals(converted.get(song.id())));
+                row.put("artRev", song.uri().toString().hashCode());
                 tracks.put(row);
             }
             return new JSONObject().put("songs", tracks).put("playlists", playlistJson())
@@ -647,6 +692,161 @@ final class AudioLibrary {
         }
         if (addedSongs > 0 || playlistCount > 0 || favoritesAdded > 0 || mergedAny) persist();
         return new int[] { addedSongs, playlistCount, favoritesAdded };
+    }
+
+    // 백업을 실제로 반영하기 전에 추가/갱신/중복 규모를 미리 계산한다.
+    synchronized JSONObject previewImport(JSONObject root) {
+        int newSongs = 0;
+        int existingSongs = 0;
+        int updatedSongs = 0;
+        int newPlaylists = 0;
+        int updatedPlaylists = 0;
+        int favoritesAdded = 0;
+        int totalSongs = 0;
+        int totalPlaylists = 0;
+        Map<String, String> idMap = new HashMap<>();
+        Map<String, String> byFileName = new HashMap<>();
+        for (Song song : songs.values()) {
+            String name = displayName(song.uri());
+            if (!name.isEmpty() && !"음악".equals(name)) byFileName.putIfAbsent(name, song.id());
+        }
+        JSONArray songRows = root.optJSONArray("songs");
+        if (songRows != null) {
+            totalSongs = songRows.length();
+            for (int i = 0; i < songRows.length(); i++) {
+                JSONObject row = songRows.optJSONObject(i);
+                if (row == null) continue;
+                String oldId = row.optString("id", "");
+                String rowFileName = row.optString("fileName", "");
+                String existingId = !oldId.isEmpty() && songs.containsKey(oldId) ? oldId
+                        : byFileName.getOrDefault(rowFileName, "");
+                if (!existingId.isEmpty()) {
+                    if (!oldId.isEmpty()) idMap.put(oldId, existingId);
+                    Song current = songs.get(existingId);
+                    Song incoming = new Song(current.id(), current.uri(), current.title(), current.artist(),
+                            current.album(), current.duration(), current.addedAt(),
+                            row.optBoolean("lyrics"), row.optBoolean("synced"),
+                            row.optInt("playCount"), row.optLong("lastPlayedAt"));
+                    if (!mergeStats(current, incoming).equals(current)) updatedSongs++;
+                    else existingSongs++;
+                    continue;
+                }
+                Uri uri = resolveBackupUri(row.optString("uri", ""), rowFileName);
+                if (uri == null) continue;
+                String newId = id(uri);
+                if (!oldId.isEmpty()) idMap.put(oldId, newId);
+                if (songs.containsKey(newId)) {
+                    existingSongs++;
+                    continue;
+                }
+                newSongs++;
+                if (!rowFileName.isEmpty()) byFileName.putIfAbsent(rowFileName, newId);
+            }
+        }
+        JSONArray lists = root.optJSONArray("playlists");
+        if (lists != null) {
+            totalPlaylists = lists.length();
+            for (int i = 0; i < lists.length(); i++) {
+                JSONObject list = lists.optJSONObject(i);
+                if (list == null) continue;
+                String name = list.optString("name", "").trim();
+                if (name.isEmpty()) continue;
+                int valid = 0;
+                JSONArray tracks = list.optJSONArray("tracks");
+                if (tracks != null) {
+                    for (int j = 0; j < tracks.length(); j++) {
+                        String mappedId = idMap.getOrDefault(tracks.optString(j), tracks.optString(j));
+                        if (songs.containsKey(mappedId)) valid++;
+                    }
+                }
+                if (valid == 0) continue;
+                boolean exists = false;
+                for (Playlist playlist : playlists.values()) {
+                    if (playlist.name().equals(name)) { exists = true; break; }
+                }
+                if (exists) updatedPlaylists++;
+                else newPlaylists++;
+            }
+        }
+        JSONArray favs = root.optJSONArray("favorites");
+        if (favs != null) {
+            for (int i = 0; i < favs.length(); i++) {
+                String mappedId = idMap.getOrDefault(favs.optString(i), favs.optString(i));
+                if (songs.containsKey(mappedId) && !favorites.contains(mappedId)) favoritesAdded++;
+            }
+        }
+        try {
+            return new JSONObject().put("newSongs", newSongs).put("existingSongs", existingSongs)
+                    .put("updatedSongs", updatedSongs).put("newPlaylists", newPlaylists)
+                    .put("updatedPlaylists", updatedPlaylists).put("favoritesAdded", favoritesAdded)
+                    .put("totalSongs", totalSongs).put("totalPlaylists", totalPlaylists)
+                    .put("exportedAt", root.optLong("exportedAt", 0));
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    // M3U 파일을 현재 라이브러리 곡과 맞춰 재생목록으로 저장한다.
+    synchronized JSONObject importM3u(String text, String fallbackName) {
+        List<M3u.Entry> entries = M3u.parse(text);
+        List<Song> catalog = snapshot();
+        List<String> matched = new ArrayList<>();
+        int skipped = 0;
+        for (M3u.Entry entry : entries) {
+            if ((entry.location == null || entry.location.isEmpty())
+                    && (entry.title == null || entry.title.isEmpty())) continue;
+            String base = M3u.baseName(entry.location == null ? "" : entry.location.replace('\\', '/'));
+            String baseKey = searchKey(base);
+            String titleKey = searchKey(entry.title == null ? "" : entry.title);
+            String artistKey = searchKey(entry.artist == null ? "" : entry.artist);
+            Song best = null;
+            int bestScore = 0;
+            for (Song song : catalog) {
+                String fileName = searchKey(M3u.baseName(displayName(song.uri())));
+                String songTitle = searchKey(song.title());
+                String songArtist = searchKey(song.artist());
+                int score = 0;
+                if (!baseKey.isEmpty() && baseKey.equals(fileName)) score += 100;
+                if (!titleKey.isEmpty() && titleKey.equals(songTitle)) score += 50;
+                if (!artistKey.isEmpty() && artistKey.equals(songArtist)) score += 15;
+                if (!titleKey.isEmpty() && !titleKey.equals(songTitle)
+                        && (songTitle.contains(titleKey) || titleKey.contains(songTitle))) score += 20;
+                if (score > bestScore && score >= 50) {
+                    bestScore = score;
+                    best = song;
+                }
+            }
+            if (best != null) {
+                if (!matched.contains(best.id())) matched.add(best.id());
+            } else {
+                skipped++;
+            }
+        }
+        try {
+            if (matched.isEmpty()) {
+                return new JSONObject().put("playlistId", "").put("matched", 0)
+                        .put("skipped", skipped).put("total", entries.size());
+            }
+            String name = M3u.playlistName(text, fallbackName).trim();
+            if (name.length() > 80) name = name.substring(0, 80);
+            if (name.isEmpty()) name = "가져온 플레이리스트";
+            String existingId = "";
+            for (Playlist playlist : playlists.values()) {
+                if (playlist.name().equals(name)) { existingId = playlist.id(); break; }
+            }
+            String savedId = savePlaylist(existingId, name, new JSONArray(matched));
+            return new JSONObject().put("playlistId", savedId == null ? "" : savedId)
+                    .put("matched", matched.size()).put("skipped", skipped)
+                    .put("total", entries.size()).put("name", name);
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static String searchKey(String text) {
+        if (text == null) return "";
+        String folded = Normalizer.normalize(text, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
+        return folded.replaceAll("[\\p{Punct}\\s]+", "");
     }
 
     private Uri resolveBackupUri(String uriText, String fileName) {

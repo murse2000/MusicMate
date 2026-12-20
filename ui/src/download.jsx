@@ -36,6 +36,9 @@ export function useDownload() {
 export function DownloadScreen({ download, active }) {
   const { state, url, setUrl, fields, setFields, folderOptions, setFolderOptions, metadata } = download;
   const busy = Boolean(state.busy);
+  const queueItems = state.queue || [];
+  const pendingQueue = queueItems.filter((item) => item.status === 'queued');
+  const hasActiveDownloads = queueItems.some((item) => item.status === 'queued' || item.status === 'running');
   const qualityLabel = ({ vbr: 'VBR', 320: '320 kbps', 192: '192 kbps', 128: '128 kbps' })[state.downloadQuality] || 'VBR';
   const track = url.trim() === state.url ? state.track : null;
   const [selected, setSelected] = useState(new Set());
@@ -88,7 +91,7 @@ export function DownloadScreen({ download, active }) {
             <p>유튜브 영상 링크를 붙여넣으세요.</p>
           </div>
           <GlassCard tint={0.33} blur={4} optics={heroOptics} className="format-card rounded-full" aria-label="다운로드 음질과 음량 정규화 설정">
-            <Music2 size={15} aria-hidden="true" /><span>{`MP3 · ${qualityLabel}${state.normalizeVolume === false ? '' : ' · 음량 정규화'}`}</span>
+            <Music2 size={15} aria-hidden="true" /><span>{`MP3 · ${qualityLabel}${state.normalizeVolume === false ? '' : ' · 음량 정규화'}${state.wifiOnlyDownloads ? ' · Wi-Fi 전용' : ''}`}</span>
           </GlassCard>
         </section>
 
@@ -196,26 +199,41 @@ export function DownloadScreen({ download, active }) {
           </section>
         )}
 
-        {state.queue && state.queue.length > 0 && (
+        {queueItems.length > 0 && (
           <section className="panel queue-panel" aria-labelledby="queue-heading">
             <div className="playlist-head">
               <h2 id="queue-heading">다운로드 대기열</h2>
               <span className="queue-actions">
-                {state.queue.some((item) => item.status === 'queued' || item.status === 'running') && (
+                {hasActiveDownloads && (
+                  <button type="button" className="text-button"
+                    onClick={() => send(state.downloadPaused ? 'resumeDownloads' : 'pauseDownloads')}>
+                    {state.downloadPaused ? '계속' : '일시정지'}
+                  </button>
+                )}
+                {hasActiveDownloads && (
                   <button type="button" className="text-button" onClick={() => send('cancelAllDownloads')}>전체 취소</button>
                 )}
-                {!state.queue.some((item) => item.status === 'queued' || item.status === 'running') && (
+                {!hasActiveDownloads && (
                   <button type="button" className="text-button" onClick={() => send('clearQueue')}>완료 목록 지우기</button>
                 )}
               </span>
             </div>
+            {state.downloadBlocked === 'wifi' && (
+              <p className="queue-notice" role="status">Wi-Fi에 연결되면 자동으로 다운로드를 시작합니다.</p>
+            )}
+            {state.downloadPaused && hasActiveDownloads && (
+              <p className="queue-notice" role="status">다운로드가 일시정지되었습니다. 현재 곡이 끝나면 멈춥니다.</p>
+            )}
             <div className="entry-list">
-              {state.queue.map((item) => (
+              {queueItems.map((item) => {
+                const pendingIndex = pendingQueue.findIndex((queued) => queued.id === item.id);
+                return (
                 <div key={item.id} className="entry-row queue-row">
                   <span className="entry-text">
                     <span className="entry-title">{item.title}</span>
                     <span className="entry-meta">
-                      {item.status === 'queued' && '대기 중'}
+                      {item.status === 'queued' && (state.downloadBlocked === 'wifi' ? 'Wi-Fi 연결 대기 중'
+                        : state.downloadPaused ? '일시정지됨' : '대기 중')}
                       {item.status === 'running' && (item.percent >= 0 ? `${item.message || '다운로드 중'} ${item.percent}%` : (item.message || '다운로드 중'))}
                       {item.status === 'done' && '완료'}
                       {item.status === 'failed' && (item.message || '실패')}
@@ -226,11 +244,24 @@ export function DownloadScreen({ download, active }) {
                       <progress aria-label="곡 다운로드 진행률" max={100} value={item.percent} />
                     )}
                   </span>
+                  {item.status === 'queued' && pendingIndex >= 0 && (
+                    <>
+                      <button type="button" className="queue-order-btn" aria-label={`${item.title} 위로 이동`}
+                        disabled={pendingIndex === 0} onClick={() => send('moveDownload', { id: item.id, direction: -1 })}>↑</button>
+                      <button type="button" className="queue-order-btn" aria-label={`${item.title} 아래로 이동`}
+                        disabled={pendingIndex === pendingQueue.length - 1}
+                        onClick={() => send('moveDownload', { id: item.id, direction: 1 })}>↓</button>
+                    </>
+                  )}
+                  {item.status === 'failed' && (
+                    <button type="button" className="text-button" onClick={() => send('retryDownload', { id: item.id })}>다시 시도</button>
+                  )}
                   {(item.status === 'queued' || item.status === 'running') && (
                     <button type="button" className="text-button" onClick={() => send('cancelDownload', { id: item.id })}>취소</button>
                   )}
                 </div>
-              ))}
+                );
+              })}
             </div>
           </section>
         )}
