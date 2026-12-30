@@ -1,6 +1,6 @@
-import { memo, useEffect, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { AudioLines, ChartNoAxesColumn, Download, House, ListMusic, Power, Settings } from 'lucide-react';
+import { AudioLines, ChartNoAxesColumn, Download, Disc3, ListMusic, Power, Settings } from 'lucide-react';
 import { GlassTabs } from './vendor/liquid-glass/glass-tabs';
 import { DownloadScreen, useDownload } from './download';
 import { KoreaChart } from './chart';
@@ -8,15 +8,19 @@ import { Library } from './playlist';
 import { Player } from './player';
 import { SettingsScreen } from './settings';
 import { send } from './music-ui';
+import { useBack, usePagePosition, rememberPage, closeCurrentView } from './navigation';
+import { SongSheet } from './song-sheet';
 import recordArt from './record.png';
 import {Mini,applyNight} from './listening';
 applyNight();
 import './style.css';
 import './listening.css';
 
+import './refresh.css';
+
 const tabs = [
-  { value: 'home', label: '홈', icon: <House aria-hidden="true" /> },
-  { value: 'playlist', label: '재생목록', icon: <ListMusic aria-hidden="true" /> },
+  { value: 'home', label: '재생', icon: <Disc3 aria-hidden="true" /> },
+  { value: 'playlist', label: '보관함', icon: <ListMusic aria-hidden="true" /> },
   { value: 'chart', label: '차트', icon: <ChartNoAxesColumn aria-hidden="true" /> },
   { value: 'download', label: '다운로드', icon: <Download aria-hidden="true" /> },
   { value: 'settings', label: '설정', icon: <Settings aria-hidden="true" /> },
@@ -71,6 +75,22 @@ function App() {
   const [savedPlaylist, setSavedPlaylist] = useState('');
   const [importPreview, setImportPreview] = useState(null);
   const [exitShow, setExitShow] = useState(false);
+  const [inspect, setInspect] = useState('');
+  const inspected = inspect && library.songs.find(item => item.id === inspect);
+  const currentTab = useRef('home');
+  const history = useRef([]);
+  const navigate = useCallback((next, back = false) => {
+    if (!tabs.some(t => t.value === next) || currentTab.current === next) return;
+    rememberPage();
+    if (!back) history.current = [...history.current.filter(t => t !== next && t !== currentTab.current), currentTab.current];
+    currentTab.current = next;
+    setInspect('');
+    setTab(next);
+  }, []);
+  usePagePosition(tab, tab === 'home' || tab === 'download');
+  useBack(() => setExitShow(false), exitShow, 110);
+  useBack(() => { setImportPreview(null); send('cancelImportBackup'); }, !!importPreview, 105);
+  useEffect(() => { if (inspect && !inspected) setInspect(''); }, [inspect, inspected]);
   const download = useDownload();
 
   useEffect(() => {
@@ -81,8 +101,15 @@ function App() {
     window.lyricsImportError = (importError) => setLyrics((current) => ({ ...current, importError }));
     window.renderImportPreview = (payload) => setImportPreview(JSON.parse(payload));
     window.playlistSaved = (id) => setSavedPlaylist({ id });
-    window.showMusicMateTab = (next) => { if (tabs.some((tab) => tab.value === next)) setTab(next); };
-    window.MusicMateExit = { show: () => { if(window.closeLyrics){window.closeLyrics();return true;} setExitShow(true); return true; } };
+    window.showMusicMateTab = next => navigate(next);
+    window.MusicMateExit = { show: () => {
+      if (window.closeLyrics) window.closeLyrics();
+      else if (!closeCurrentView()) {
+        if (history.current.length) navigate(history.current.pop(), true);
+        else setExitShow(true);
+      }
+      return true;
+    } };
     send('ready');
     return () => {
       delete window.renderMusicMate;
@@ -95,9 +122,7 @@ function App() {
       delete window.showMusicMateTab;
       delete window.MusicMateExit;
     };
-  }, [download.ingest]);
-
-  useEffect(() => { window.scrollTo(0, 0); }, [tab]);
+  }, [download.ingest, navigate]);
 
   useEffect(() => {
     document.body.classList.toggle('xmas-theme', download.state.aaTheme === 'christmas');
@@ -199,20 +224,21 @@ function App() {
       <div className="wallpaper" style={{ backgroundImage: `url(${recordArt})` }} aria-hidden="true" />
       <div className="wallpaper-shade" aria-hidden="true" />
       <main className="layout">
-        <header className="brand" aria-label="YoutubeMusicMate">
+        {tab === 'download' && <header className="brand" aria-label="YoutubeMusicMate">
           <span className="brand-icon"><AudioLines size={19} strokeWidth={1.8} /></span>
           <span>Youtube<span className="brand-light">MusicMate</span></span>
-        </header>
-        {tab === 'home' && <Player library={library} playback={playback} lyrics={lyrics} navigate={setTab}
+        </header>}
+        {tab === 'home' && <Player library={library} playback={playback} lyrics={lyrics} navigate={navigate} inspect={setInspect}
           lyricsOffset={download.state.lyricsOffsetMs || 0} />}
-        <div hidden={tab !== 'playlist'}><Library active={tab === 'playlist'} library={library} playback={playback} savedPlaylist={savedPlaylist}
-          lyricsCandidates={download.state.lyricsCandidates} lyricsSearching={download.state.lyricsSearching}
+        <div hidden={tab !== 'playlist'}><Library inspect={setInspect} active={tab === 'playlist'} library={library} playback={playback} savedPlaylist={savedPlaylist}
           bulkLyrics={download.state.bulkLyrics} /></div>
         {tab === 'chart' && <KoreaChart currentId={playback.id} songs={library.songs}/>}
         <MemoDownloadScreen download={download} active={tab === 'download'} />
         {tab === 'settings' && <MemoSettingsScreen state={download.state}
           song={library.songs.find(song => song.id === (playback.id || playback.lastId)) || library.songs[0]} />}
       </main>
+      {inspected && <SongSheet key={inspected.id} song={inspected} library={library}
+        close={() => setInspect('')} state={download.state} />}
       {importPreview && (
         <div className="exit-overlay" onClick={() => { setImportPreview(null); send('cancelImportBackup'); }}>
           <div className="exit-card import-card" role="dialog" aria-modal="true" aria-label="백업 가져오기 확인"
@@ -252,9 +278,9 @@ function App() {
           </div>
         </div>
       )}
-      {tab!=='home' && <Mini library={library} playback={playback} home={()=>setTab('home')}/>}
+      {tab!=='home' && <Mini library={library} playback={playback} home={()=>navigate('home')}/>}
       <nav className="bottom-navigation" aria-label="하단 메뉴">
-        <GlassTabs aria-label="화면 선택" size="lg" options={tabs} value={tab} onValueChange={setTab}
+        <GlassTabs aria-label="화면 선택" size="lg" options={tabs} value={tab} onValueChange={next => navigate(next)}
           className="app-tabs" highlightClassName="bg-[#714453]" />
       </nav>
     </div>

@@ -312,6 +312,11 @@ final class PlaybackUi {
                     player.seekTo(loopA);
                     position = loopA;
                 }
+                int nextIndex = player.getNextMediaItemIndex();
+                if (nextIndex >= 0 && nextIndex < player.getMediaItemCount()) {
+                    data.put("nextId", player.getMediaItemAt(nextIndex).mediaId);
+                }
+                data.put("currentIndex", player.getCurrentMediaItemIndex());
                 data.put("playing", playing)
                         .put("position", position)
                         .put("duration", Math.max(0, player.getDuration()))

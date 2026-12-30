@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useState } from 'react';
-import { AudioLines, ExternalLink, Heart, Music2, Link2, ChevronDown, LoaderCircle, Play, RefreshCw, Search, X } from 'lucide-react';
+import { AudioLines, ExternalLink, Bookmark, Music2, Link2, ChevronDown, LoaderCircle, Play, RefreshCw, Search, X } from 'lucide-react';
 import { send } from './music-ui';
+import { useBack, usePagePosition, useViewState, resetPage } from './navigation';
 import './chart.css';
 
 const regions = { KR: '한국', US: '미국', JP: '일본', GLOBAL: '글로벌' };
@@ -116,7 +117,7 @@ function Row({ track, active, pending, region, expanded, open, detail, songs, se
     </button>
     <button className="chart-link" onClick={() => sendAction('wish', { id: track.id })} aria-pressed={track.wish}
       aria-label={track.title + (track.wish ? ' 관심 해제' : ' 관심곡에 추가')}>
-      <Heart size={18} fill={track.wish ? 'currentColor' : 'none'}/>
+      <Bookmark size={18} fill={track.wish ? 'currentColor' : 'none'}/>
     </button>
     {expanded && <Detail track={track} detail={detail} songs={songs} sendAction={sendAction}/>}
   </li>;
@@ -125,9 +126,16 @@ function Row({ track, active, pending, region, expanded, open, detail, songs, se
 export const KoreaChart = memo(function KoreaChart({ currentId, songs }) {
   const [region, chooseRegion] = useState(() => localStorage.getItem('chartRegion') || 'KR');
   const [payload, setPayload] = useState(null);
-  const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState('all');
-  const [expanded, setExpanded] = useState('');
+  const [query, setQuery] = useViewState('chart-search', '');
+  const [filter, setFilter] = useViewState('chart-filter', 'all');
+  const [expanded, setExpanded] = useViewState('chart-detail', '');
+  usePagePosition('chart');
+  useBack(() => {
+    if (expanded) setExpanded('');
+    else if (query) setQuery('');
+    else if (filter !== 'all') setFilter('all');
+    else return false;
+  });
   const [pending, setPending] = useState('');
   const [detail, setDetail] = useState(null);
   const data = payload?.region === region ? payload : { tracks: [], loading: true, localCount: 0 };
@@ -155,7 +163,6 @@ export const KoreaChart = memo(function KoreaChart({ currentId, songs }) {
   useEffect(() => {
     if (expanded) {
       chart(region, 'detail', { id: expanded });
-      document.querySelector('.chart-info[aria-expanded="true"]')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
     }
   }, [expanded, region, data.time]);
   const sets = useMemo(() => ({
@@ -174,7 +181,7 @@ export const KoreaChart = memo(function KoreaChart({ currentId, songs }) {
   return <section className="korea-chart" aria-labelledby="chart-heading">
     <div className="chart-filters chart-regions" role="group" aria-label="차트 지역">
       {Object.entries(regions).map(([code, label]) => <button key={code} aria-pressed={region === code}
-        onClick={() => { chooseRegion(code); setExpanded(''); setQuery(''); }}>{label}</button>)}
+        onClick={() => { chooseRegion(code); setExpanded(''); setQuery(''); resetPage('chart'); window.scrollTo(0,0); }}>{label}</button>)}
     </div>
     <header className="panel chart-cover">
       <div className="chart-bars" aria-hidden="true">{[22,45,68,38,87,55,106].map((height,i) =>
@@ -193,7 +200,7 @@ export const KoreaChart = memo(function KoreaChart({ currentId, songs }) {
       </button>}
     </header>
     {data.tracks.length > 0 && <>
-      <div className="chart-filters chart-sets" role="group" aria-label="순위 필터">
+      <div className="chart-tools"><div className="chart-filters chart-sets" role="group" aria-label="순위 필터">
         {Object.entries({ all: '전체', local: '보관함', new: '신규', wish: '관심' }).map(([id,label]) =>
           <button key={id} aria-pressed={filter === id} onClick={() => { setFilter(id); setExpanded(''); }}>
             {label} {sets[id].length}
@@ -202,18 +209,22 @@ export const KoreaChart = memo(function KoreaChart({ currentId, songs }) {
       <label className="chart-find"><Search size={15}/><input type="text" value={query} onChange={e => setQuery(e.target.value)}
         aria-label="차트 곡명 또는 가수 검색" placeholder="차트에서 곡명, 가수 검색"/>
         {query && <button aria-label="검색어 지우기" onClick={() => setQuery('')}><X size={14}/></button>}
-      </label>
+      </label></div>
       <p className="chart-hint">{filter === 'wish' ? '관심곡은 차트에서 내려가도 이 목록에 남습니다.'
-        : '빨간 버튼으로 YouTube 가사 영상을 엽니다. 곡을 누르면 순위와 연결 정보가 나옵니다.'}</p>
+        : '곡명은 순위 상세, 빨간 버튼은 YouTube 가사 영상을 엽니다.'}</p>
       {rows.length ? <ol aria-label={regions[region] + ' 인기곡 순위'} className="panel chart-list">
         {rows.map(track => <Row key={region + track.id} track={track} active={!!currentId && track.localId === currentId}
           region={region} songs={songs} pending={pending === track.id} expanded={expanded === track.id} sendAction={sendAction} filter={filter}
-          open={() => setExpanded(expanded === track.id ? '' : track.id)}
+          open={e => {
+            const button = e.currentTarget.closest('li');
+            if (expanded !== track.id) requestAnimationFrame(() => button.scrollIntoView({block: 'start', behavior:matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'}));
+            setExpanded(expanded === track.id ? '' : track.id);
+          }}
           detail={detail?.region === region && detail.id === track.id ? detail : null}/>)}
       </ol> : <p className="panel chart-empty">{key ? '검색 결과가 없습니다.' : ({
         local: '연결된 곡이 없습니다. 전체 목록에서 곡을 눌러 보관함과 연결할 수 있습니다.',
         new: '신규 진입곡이 없습니다. 이 기기에서 직전과 다른 순위를 확인하면 비교합니다.',
-        wish: '하트를 누르면 이 지역의 관심곡에 저장됩니다.',
+        wish: '북마크를 누르면 이 지역의 관심곡에 저장됩니다.',
         all: '저장된 순위가 없습니다.',
       })[filter]}</p>}
     </>}

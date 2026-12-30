@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ChevronDown, CloudSun, Play, RefreshCw, Sparkles } from 'lucide-react';
+import { useViewState, useBack } from './navigation';
 import { Cover, send } from './music-ui';
 import './personal-mix.css';
 
@@ -30,8 +31,9 @@ function Weather({ weather }) {
 }
 
 export function PersonalMix({ songMap, currentId }) {
-  const [open, setOpen] = useState(false);
-  const [key, choose] = useState('daily');
+  const [open, setOpen] = useViewState('mix-open', false);
+  const [key, choose] = useViewState('mix-key', 'daily');
+  useBack(() => setOpen(false), open, 10);
   const [data, setData] = useState(null);
   useEffect(() => {
     if (!open) return;

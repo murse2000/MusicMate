@@ -1,22 +1,23 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Download, Heart, ListMusic, ListPlus, Menu, MicVocal, Music2, Pause, Play, Plus, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Volume1, Volume2, X } from 'lucide-react';
+import { AudioLines, ChevronRight, Download, Ellipsis, Heart, ListMusic, Menu, MicVocal, Pause, Play, SlidersHorizontal, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Volume1, Volume2, X } from 'lucide-react';
 import { Cover, durationText, send } from './music-ui';
 import {FullLyrics,Meter,useCoverGestures} from './listening';
 import { CoverLyrics } from './lyrics';
+import { Sheet } from './song-sheet';
 import { parseLrc } from './lrc';
 
-export function Player({ library, playback, lyrics, navigate, lyricsOffset = 0 }) {
+export function Player({ library, playback, lyrics, navigate, inspect, lyricsOffset = 0 }) {
   const [full,setFull]=useState(false);
-  const gestures=useCoverGestures(playback);
+  const gestures=useCoverGestures(playback, () => { if (song) setFull(true); });
   const [panel, setPanel] = useState('');
   const [showTimed, setShowTimed] = useState(true);
   const [queueSave, setQueueSave] = useState(null);
   const [drag, setDrag] = useState(null);
   const dragRef = useRef(null);
   const queueListRef = useRef(null);
-  const section = useRef(null);
   const { songs, favorites } = library;
   const songMap = useMemo(() => new Map(songs.map((entry) => [entry.id, entry])), [songs]);
+  const next = songMap.get(playback.nextId);
   const current = songMap.get(playback.id);
   const previous = songMap.get(playback.lastId);
   const song = current || previous || songs[0];
@@ -51,18 +52,17 @@ export function Player({ library, playback, lyrics, navigate, lyricsOffset = 0 }
     return () => send('lyricsVisible', { visible: false });
   }, [timedVisible,full]);
 
-  useEffect(() => {
-    if (panel) section.current?.scrollIntoView({ block: 'nearest' });
-  }, [panel]);
+  function closePanel() {
+    setPanel('');
+    setQueueSave(null);
+    dragRef.current = null;
+    setDrag(null);
+  }
 
   function toggle() {
     if (!song) return;
     if (current || previous) send('playToggle');
     else send('playTrack', { id: song.id });
-  }
-
-  function openPanel(name) {
-    setPanel(panel === name ? '' : name);
   }
 
   function startQueueDrag(event, entry, position) {
@@ -135,16 +135,24 @@ export function Player({ library, playback, lyrics, navigate, lyricsOffset = 0 }
   useEffect(() => {
     setColor(undefined);
     window.waveResult = data => setVisual(JSON.parse(data));
-    if (!song) return;
-    send('wave',{id:song.id});
+    if (song) send('wave',{id:song.id});
     const img = new Image();
     img.onload = () => {
-      const ctx = document.createElement('canvas').getContext('2d');
-      ctx.drawImage(img,0,0,1,1);
-      const rgb = Array.from(ctx.getImageData(0,0,1,1).data.slice(0,3));
-      setColor('rgb('+rgb.map(v=>Math.round(120+135*v/Math.max(...rgb,1))).join(',')+')');
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 12;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0, 12, 12);
+      const pixels = ctx.getImageData(0, 0, 12, 12).data;
+      const rgb = [0, 0, 0];
+      for (let i = 0; i < pixels.length; i += 4) {
+        const channels = pixels.subarray(i, i + 3);
+        const saturation = Math.max(...channels) - Math.min(...channels);
+        channels.forEach((v, c) => { rgb[c] += v * saturation * saturation; });
+      }
+      const peak = Math.max(...rgb);
+      if (peak) setColor('rgb(' + rgb.map(v => Math.round(132 + 123 * v / peak)).join(',') + ')');
     };
-    if(localStorage.albumTheme!=='off') img.src='/song-art/'+song.id+'.jpg?v='+(song.artRev||0);
+    if (song && localStorage.albumTheme !== 'off') img.src='/song-art/'+song.id+'.jpg?v='+(song.artRev||0);
     return () => { img.onload=null; window.waveResult=()=>{}; };
   },[song?.id,song?.artRev]);
   return (
@@ -152,6 +160,14 @@ export function Player({ library, playback, lyrics, navigate, lyricsOffset = 0 }
       <div className="player-ambience" aria-hidden="true">
         {song && <Cover key={song.id} song={song} className="ambient-cover" />}
       </div>
+      <header className="now-header">
+        <AudioLines aria-hidden="true" size={19}/>
+        <h2>{playing ? '지금 재생 중' : current ? '일시정지' : '음악 재생'}</h2>
+        {actualQueue && <button className="queue-count" onClick={() => setPanel('queue')} aria-label="대기열 보기">
+          {playback.currentIndex + 1} / {playback.queue.length}
+        </button>}
+        <button className="round-btn" disabled={!song} aria-label="곡 상세" onClick={() => inspect(song.id)}><Ellipsis/></button>
+      </header>
       <div className="player-layout">
         <div {...gestures} data-deck={localStorage.deck||"cover"} data-swipes={!!gestures.onPointerDown} data-playing={playing} className="player-visual">
           <Cover key={song?.id || 'empty'} song={song} eager className="player-cover" />
@@ -165,7 +181,7 @@ export function Player({ library, playback, lyrics, navigate, lyricsOffset = 0 }
         <div className="player-details">
           {song ? (
             <div className="song-heading">
-              <div className="song-heading-copy">
+              <div key={song.id} className="song-heading-copy">
                 <h1>{song.title}</h1>
                 <p>{song.artist || '가수 미상'}</p>
                 {song.album && <small>{song.album}</small>}
@@ -187,7 +203,7 @@ export function Player({ library, playback, lyrics, navigate, lyricsOffset = 0 }
               {visual.peaks.map((v,i)=><rect key={i} x={4*i} width="3" rx="1.5" y={19-v} height={2*v+2}
                 fill={i*duration < position*96 ? 'var(--album,#ff93ba)' : '#ffffff52'}/>)}
             </svg>}
-            <PlayerSlider label="재생 위치" value={position} max={duration || 1} step={100}
+            <PlayerSlider key={song?.id} label="재생 위치" value={position} max={duration || 1} step={100}
               disabled={!current || !playback.seekable || !duration} format={(value) => durationText(Math.floor(value / 1000))}
               onCommit={(position) => send('seek', { position })} />
             <div className="time-labels"><span>{durationText(Math.floor(position / 1000))}</span>
@@ -216,13 +232,19 @@ export function Player({ library, playback, lyrics, navigate, lyricsOffset = 0 }
             <button type="button" aria-expanded={full} onClick={toggleLyrics} disabled={!song}>
               <MicVocal size={18} aria-hidden="true" /> 전체 가사
             </button>
-            <button type="button" aria-expanded={panel === 'queue'} onClick={() => openPanel('queue')} disabled={!queue.length}>
+            <button type="button" aria-expanded={panel === 'queue'} onClick={() => setPanel('queue')} disabled={!queue.length}>
               <ListMusic size={19} aria-hidden="true" /> 대기열
             </button>
-            <button type="button" aria-expanded={panel === 'lists'} onClick={() => openPanel('lists')} disabled={!song}>
-              <ListPlus size={19} aria-hidden="true" /> 목록에 추가
+            <button type="button" aria-expanded={panel === 'tools'} onClick={() => setPanel('tools')} disabled={!song}>
+              <SlidersHorizontal size={18}/> {loopA >= 0 ? '반복 설정' : '재생 도구'}
             </button>
           </div>
+          {next && current && <button type="button" className="up-next" onClick={() => setPanel('queue')}>
+            <Cover song={next}/>
+            <span><small>다음 곡</small><strong>{next.title}{next.artist && ' · ' + next.artist}</strong></span>
+            <ChevronRight size={18}/>
+          </button>}
+          {panel === 'tools' && <Sheet title="재생 도구" close={closePanel}>
           <div className="player-extras">
             <div className="extra-group" role="group" aria-label="구간 반복">
               <span className="extra-label">구간 반복</span>
@@ -243,16 +265,19 @@ export function Player({ library, playback, lyrics, navigate, lyricsOffset = 0 }
               </div>
             )}
           </div>
+          {!hasTimed && <p className="tool-note">시간 정보가 있는 가사에서는 싱크를 조절할 수 있어요.</p>}
+          </Sheet>}
           {playback.message && <p role="status" className="playlist-message">{playback.message}</p>}
         </div>
       </div>
 
-      {panel && panel !== 'lyrics' && <section className="panel player-panel" ref={section} aria-labelledby="player-panel-title">
-        <h2 id="player-panel-title">{panel === 'queue' ? '대기열' : '플레이리스트에 추가'}</h2>
-        {panel === 'queue' && actualQueue && <div className="queue-save-row">
+      {panel === 'queue' && <Sheet title={queueSave === null ? '대기열 · ' + queue.length + '곡' : '대기열 저장'}
+        close={closePanel} back={queueSave !== null ? () => setQueueSave(null) : undefined}>
+        {queueSave === null && <>
+        {actualQueue && <div className="queue-save-row">
           <button type="button" className="text-button" onClick={() => setQueueSave('')}>현재 대기열을 플레이리스트로 저장</button>
         </div>}
-        {panel === 'queue' ? <ol className="player-queue" ref={queueListRef}>{queue.map((entry, position) => (
+        <ol className="player-queue" ref={queueListRef}>{queue.map((entry, position) => (
             <li key={`${entry.song.id}-${entry.index}`} className={drag?.from === position ? 'dragging' : undefined}
               style={queueRowStyle(position)}>
               {actualQueue && <button type="button" className="queue-drag" aria-label={`${entry.song.title} 드래그하여 순서 변경`}
@@ -269,19 +294,10 @@ export function Player({ library, playback, lyrics, navigate, lyricsOffset = 0 }
               {actualQueue && <button type="button" className="queue-remove" aria-label={`${entry.song.title} 대기열에서 제거`}
                 onClick={() => send('queueRemove', { index: entry.index })}><X size={16} aria-hidden="true" /></button>}
             </li>
-          ))}</ol> : library.playlists.length ? <ul className="player-queue">{library.playlists.map((list) => {
-            const added = list.tracks.includes(song?.id);
-            return <li key={list.id}><button type="button" disabled={added || !song}
-              onClick={() => send('addToPlaylist', { id: list.id, song: song.id })}>
-              {added ? <Check size={17} aria-hidden="true" /> : <Plus size={17} aria-hidden="true" />}
-              <span>{list.name}{added ? ' · 추가됨' : ''}</span>
-            </button></li>;
-          })}</ul> : <button className="empty-download" type="button" onClick={() => navigate('playlist')}>재생목록 열기</button>}
-      </section>}
-
-      {queueSave !== null && (
-        <div className="exit-overlay" onClick={() => setQueueSave(null)}>
-          <form className="exit-card tag-edit-card" aria-label="대기열을 플레이리스트로 저장" onClick={(event) => event.stopPropagation()}
+          ))}</ol>
+        </>}
+        {queueSave !== null && (
+          <form className="tag-edit-card" aria-label="대기열을 플레이리스트로 저장"
             onSubmit={(event) => {
               event.preventDefault();
               const name = queueSave.trim();
@@ -301,8 +317,8 @@ export function Player({ library, playback, lyrics, navigate, lyricsOffset = 0 }
               <button type="submit" className="exit-confirm" disabled={!queueSave.trim()}>저장</button>
             </div>
           </form>
-        </div>
-      )}
+        )}
+      </Sheet>}
     </section>
   );
 }
@@ -331,7 +347,10 @@ function PlayerSlider({ label, value, max, step, disabled, format, onCommit }) {
     }, 140);
   }
 
-  return <input type="range" className="player-slider" aria-label={label} aria-valuetext={format(displayed)}
+  return <div className="scrubber">
+    {draft !== null && <output style={{ left: 'clamp(30px, ' + (displayed / max * 100) + '%, calc(100% - 30px))' }}>{format(displayed)}</output>}
+    <input type="range" className="player-slider" aria-label={label} aria-valuetext={format(displayed)}
     style={{ '--progress': `${Math.min(100, (displayed / max) * 100)}%` }} min="0" max={max} step={step}
-    value={displayed} disabled={disabled} onChange={(event) => update(Number(event.target.value))} />;
+    value={displayed} disabled={disabled} onChange={(event) => update(Number(event.target.value))} />
+  </div>;
 }

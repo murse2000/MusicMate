@@ -1,9 +1,11 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowDown, ArrowLeft, ArrowUp, AudioLines, Check, ChevronRight, Disc3, Heart, Image, ListMusic, ListPlus,
+  ArrowDown, ArrowLeft, ArrowUp, Check, ChevronDown, ChevronRight, Disc3, Ellipsis, Heart, LayoutGrid, List, ListMusic, ListPlus,
   Music2, Pencil, Play, Plus, Search, Sparkles, Trash2, UserRound, X,
 } from 'lucide-react';
 import { Cover, durationText, send } from './music-ui';
+import { useBack, usePagePosition, rememberPage, resetPage } from './navigation';
+import { Sheet } from './song-sheet';
 import { PersonalMix } from './personal-mix';
 import { GlassButton } from './vendor/liquid-glass/glass-button';
 
@@ -47,15 +49,18 @@ function sortSongs(list, mode) {
   return sorted;
 }
 
-function LibraryView({ active, library, playback, savedPlaylist, lyricsCandidates, lyricsSearching, bulkLyrics }) {
+function LibraryView({ active, library, playback, savedPlaylist, inspect, bulkLyrics }) {
   const [category, setCategory] = useState('all');
-  const [sort, setSort] = useState('default');
+  const [grid, setGrid] = useState(() => localStorage.libraryView !== 'list');
+  const [showAlbums, setShowAlbums] = useState(() => localStorage.recentAlbums
+    ? localStorage.recentAlbums === 'show' : window.innerHeight > 680);
+  const [manage, setManage] = useState(false);
+  const [jump, setJump] = useState(false);
+  const recentOffset = useRef(0);
+  const songList = useRef(null);
+  const [filtersByPage, setFilters] = useState({});
   const [detail, setDetail] = useState(null);
   const [editing, setEditing] = useState(null);
-  const [query, setQuery] = useState('');
-  const [actionSong, setActionSong] = useState(null);
-  const [tagEdit, setTagEdit] = useState(null);
-  const [deleteSong, setDeleteSong] = useState(null);
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState(new Set());
   const [batchPanel, setBatchPanel] = useState('');
@@ -67,12 +72,33 @@ function LibraryView({ active, library, playback, savedPlaylist, lyricsCandidate
   const automatic = list?.id.startsWith('chart-');
   const activeDetail = detail && (detail.type !== 'playlist' || list);
   const favoritesSet = useMemo(() => new Set(favorites), [favorites]);
+  const page = 'library:' + (activeDetail ? detail.type + ':' + detail.id : category);
+  const { query = '', sort = 'default', words = false } = filtersByPage[page] || {};
+  const updateFilters = values => setFilters(all => ({ ...all, [page]: { ...all[page], ...values } }));
+  usePagePosition(editing ? 'editor' : page, active);
+  useBack(() => {
+    if (batchPanel) setBatchPanel('');
+    else if (editing) setEditing(null);
+    else if (selecting) exitSelecting();
+    else if (query) updateFilters({ query: '' });
+    else if (activeDetail) leaveGroup();
+    else if (category !== 'all') selectCategory('all');
+    else return false;
+  }, active, batchPanel || editing || selecting ? 50 : 0);
+  const recentAlbums = useMemo(() => {
+    const albums = new Map();
+    for (const song of songs) {
+      if (song.album && song.lastPlayedAt > (albums.get(song.album)?.lastPlayedAt || 0)) albums.set(song.album, song);
+    }
+    return [...albums.values()].sort((a,b) => b.lastPlayedAt - a.lastPlayedAt).slice(0, 10);
+  }, [songs]);
   const term = query.trim().toLocaleLowerCase('ko');
 
   useEffect(() => {
     if (!savedPlaylist) return;
     setEditing(null);
-    setQuery('');
+    setFilters(all => ({ ...all, ['library:playlist:' + savedPlaylist.id]: {} }));
+    resetPage('library:playlist:' + savedPlaylist.id);
     setCategory('playlists');
     setDetail({ type: 'playlist', id: savedPlaylist.id });
   }, [savedPlaylist]);
@@ -83,8 +109,8 @@ function LibraryView({ active, library, playback, savedPlaylist, lyricsCandidate
     setBatchPanel('');
   }
 
-  function toggleSelecting() {
-    setSelecting(!selecting);
+  function startSelecting() {
+    setSelecting(true);
     setSelected(new Set());
     setBatchPanel('');
   }
@@ -98,20 +124,29 @@ function LibraryView({ active, library, playback, savedPlaylist, lyricsCandidate
     });
   }
 
-  function selectCategory(next) {
+  function leaveGroup() {
+    rememberPage();
     exitSelecting();
     setDetail(null);
-    setQuery('');
+  }
+
+  function selectCategory(next) {
+    leaveGroup();
     setCategory(next);
   }
 
   function selectDetail(type, id) {
+    rememberPage();
     exitSelecting();
-    setQuery('');
     setDetail({ type, id });
   }
 
-  function newPlaylist() { setEditing({ id: '', name: '', tracks: [] }); }
+  function editPlaylist(value) {
+    rememberPage();
+    resetPage('editor');
+    setManage(false);
+    setEditing(value || { id: '', name: '', tracks: [] });
+  }
 
   useEffect(() => {
     if (!selecting) return;
@@ -122,7 +157,6 @@ function LibraryView({ active, library, playback, savedPlaylist, lyricsCandidate
     });
   }, [songs, selecting]);
 
-  const [words,setWords] = useState(false);
   const [hits,setHits] = useState(null);
   useEffect(() => {
     setHits(null);
@@ -134,7 +168,7 @@ function LibraryView({ active, library, playback, savedPlaylist, lyricsCandidate
     const timer = setTimeout(() => send('words',{term}),350);
     return () => { clearTimeout(timer); window.wordResults = () => {}; };
   },[term,words,songs.length]);
-  if (editing) return <PlaylistEditor value={editing} setValue={setEditing} songs={songs} songMap={songMap}
+  if (editing) return <PlaylistEditor active={active} value={editing} setValue={setEditing} songs={songs} songMap={songMap}
     onCancel={() => setEditing(null)} />;
 
   const grouped = !activeDetail && (category === 'artist' || category === 'album');
@@ -154,9 +188,22 @@ function LibraryView({ active, library, playback, savedPlaylist, lyricsCandidate
   const scope = list ? `playlist:${list.id}` : activeDetail ? `${detail.type}:${detail.id}` : category;
   const smartTitle = activeDetail && detail.type === 'smart'
     ? (SMART_LISTS.find(([key]) => key === detail.id)?.[1] || detail.id) : '';
-  const title = list?.name ?? (activeDetail ? smartTitle || detail.id || unknown(detail.type) : '재생목록');
+  const title = list?.name ?? (activeDetail ? smartTitle || detail.id || unknown(detail.type) : '보관함');
   const showSort = !automatic && !grouped && !groupedPlaylists && !smartGroups && songs.length > 1;
   const canSelect = !grouped && !groupedPlaylists && !smartGroups && scopedTracks.length > 0;
+  const initials = new Map();
+  if (showSort && (sort === 'title' || sort === 'artist') && visible.length >= 10) {
+    visible.forEach((song, index) => {
+      const first = (song[sort] || '').trim()[0] || '#';
+      const letter = /[가-힣]/.test(first) ? 'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ'[Math.floor((first.charCodeAt(0) - 44032) / 588)]
+        : /[a-z]/i.test(first) ? first.toUpperCase() : '#';
+      if (!initials.has(letter)) initials.set(letter, index);
+    });
+  }
+  function manageLibrary(command, data) {
+    setManage(false);
+    send(command, data);
+  }
   const selectedIds = [...selected];
   const visibleSelectedAll = visible.length > 0 && visible.every((song) => selected.has(song.id));
   const allFavorite = selected.size > 0 && selectedIds.every((id) => favoritesSet.has(id));
@@ -170,58 +217,94 @@ function LibraryView({ active, library, playback, savedPlaylist, lyricsCandidate
 
   return (
     <section className="playlist-page library-page" aria-labelledby="playlist-title">
-      {activeDetail && <button type="button" className="library-back" onClick={() => { exitSelecting(); setDetail(null); setQuery(''); }}>
-        <ArrowLeft size={19} aria-hidden="true" /> 재생목록
+      {activeDetail && <button type="button" className="library-back" onClick={leaveGroup}>
+        <ArrowLeft size={19}/> {filters.find(item => item[0] === category)?.[1]}
       </button>}
       <div className="playlist-heading">
         <div><h1 id="playlist-title">{title}</h1><p>{activeDetail ? scopedTracks.length : songs.length}곡</p></div>
-        {!activeDetail && <GlassButton size="lg" className="add-mp3" pull={false} icon={<Plus aria-hidden="true" />}
-          iconPosition="start" onClick={() => send('pickMp3')}>MP3 추가</GlassButton>}
-        {list && !automatic && <GlassButton size="lg" pull={false} className="edit-list" icon={<Pencil aria-hidden="true" />} iconPosition="start"
-          onClick={() => setEditing({ ...list })}>편집</GlassButton>}
+        {!activeDetail && <>
+          <button className="import-music" onClick={() => send('pickMp3')}><Plus size={18}/>MP3 추가</button>
+          <button className="round-btn" aria-label="보관함 관리" onClick={() => setManage(true)}><Ellipsis/></button>
+        </>}
+        {list && !automatic && <button className="import-music" onClick={() => editPlaylist({ ...list })}><Pencil size={16}/>편집</button>}
       </div>
-
-      {active && !activeDetail && <PersonalMix songMap={songMap} currentId={playback.id}/>}
-      {!activeDetail && <div className="library-categories" role="group" aria-label="음원 분류">
+      {(songs.length > 0 || browseLists.length > 0) && <div className="library-find">
+        <label className="library-search">
+          <Search size={18}/><input type="search" aria-label="보관함 검색"
+            placeholder={grouped || groupedPlaylists || smartGroups ? '이름 검색' : words ? '저장된 가사 검색' : '곡명 · 가수 · 초성 검색'}
+            value={query} onChange={e => updateFilters({ query: e.target.value })}/>
+        </label>
+        {canSelect && <button className="select-toggle" aria-pressed={words} onClick={() => updateFilters({ words: !words })}>
+          {words && term && !hits ? '검색 중' : '가사'}</button>}
+        {initials.size > 1 && !selecting && <button className="select-toggle" aria-label="초성 바로가기" onClick={() => setJump(true)}>ㄱ–ㅎ</button>}
+      </div>}
+      {!activeDetail && <div ref={el => {
+        if (el && !el.dataset.restored && active) {
+          el.dataset.restored = 'true';
+          const current = el.querySelector('[aria-pressed=true]');
+          if (current) el.scrollLeft = current.offsetLeft - el.offsetLeft - 16;
+        }
+      }} className="library-categories" role="group" aria-label="음원 분류">
         {filters.map(([value, label]) => <button key={value} type="button" aria-pressed={category === value}
-          onClick={() => selectCategory(value)}>{label}</button>)}
+          onClick={e => {
+            const el = e.currentTarget;
+            const rect = el.getBoundingClientRect();
+            const parent = el.parentElement.getBoundingClientRect();
+            if (rect.right > parent.right - 8) el.parentElement.scrollLeft += rect.right - parent.right + 16;
+            else if (rect.left < parent.left + 8) el.parentElement.scrollLeft -= parent.left - rect.left + 16;
+            selectCategory(value);
+          }}>{label}</button>)}
       </div>}
-      {(showSort || canSelect) && <div className="library-toolbar">
-        {showSort && <div className="library-sort" role="group" aria-label="정렬">
-          <ArrowDown size={15} aria-hidden="true" className="sort-icon" />
-          {SORTS.map(([value, label]) => <button key={value} type="button" aria-pressed={sort === value}
-            onClick={() => setSort(value)}>{label}</button>)}
-        </div>}
-        {canSelect && <button type="button" className={`select-toggle ${selecting ? 'selected' : ''}`}
-          aria-pressed={selecting} onClick={toggleSelecting}>{selecting ? '선택 완료' : '다중 선택'}</button>}
+      {active && !activeDetail && category === 'all' && !term && !selecting && <PersonalMix songMap={songMap} currentId={playback.id}/>}
+      {!activeDetail && category === 'all' && !term && !selecting && recentAlbums.length > 0 &&
+        <section className="recent-albums" aria-label="최근 들은 앨범">
+          <h2><button aria-expanded={showAlbums} onClick={() => {
+            localStorage.recentAlbums = !showAlbums ? 'show' : 'hide';
+            setShowAlbums(!showAlbums);
+          }}>최근 들은 앨범<ChevronDown size={16}/></button></h2>
+          <div hidden={!showAlbums} ref={el => {
+            if (el && el.scrollLeft !== recentOffset.current) el.scrollLeft = recentOffset.current;
+          }} onScroll={e => { recentOffset.current = e.target.scrollLeft; }}>{recentAlbums.map(song => <button key={song.id} onClick={() => selectDetail('album', song.album)}>
+            <Cover song={song}/><span>{song.album}</span>
+          </button>)}</div>
+        </section>}
+      {(grouped || groupedPlaylists) && <div className="library-toolbar">
+        {groupedPlaylists && <button className="import-music" onClick={() => editPlaylist()}><Plus size={16}/>새 플레이리스트</button>}
+        <button className="round-btn" aria-label={grid ? '목록으로 보기' : '격자로 보기'}
+          onClick={() => { localStorage.libraryView = grid ? 'list' : 'grid'; setGrid(!grid); }}>
+          {grid ? <List/> : <LayoutGrid/>}
+        </button>
       </div>}
-      {(songs.length > 0 || browseLists.length > 0) && <label className="library-search">
-        <Search size={18} aria-hidden="true" /><input type="search" aria-label="재생목록 검색" placeholder={words ? "저장된 가사 검색" : "곡명 · 가수 · 초성 검색"}
-          value={query} onChange={(event) => setQuery(event.target.value)} />
-      </label>}
-      {!!songs.length && <button className={'effect-chip '+(words?'selected':'')} aria-pressed={words} onClick={()=>setWords(!words)}>
-        {words && term && !hits ? '가사 검색 중…' : '가사로 찾기'}</button>}
-      {!activeDetail && songs.some((song) => !song.synced) && (
-        <div className="bulk-lyrics">
-          {bulkLyrics?.running ? <>
-            <progress aria-label="가사 찾기 진행률" max={bulkLyrics.total || 1} value={bulkLyrics.done} />
-            <span>{bulkLyrics.done}/{bulkLyrics.total}곡 가사 찾는 중…</span>
-            <button type="button" className="text-button" onClick={() => send('cancelBulkLyrics')}>중지</button>
-          </> : <button type="button" className="text-button" onClick={() => send('bulkLyrics')}>
-            가사 없는 곡 일괄 찾기 ({songs.filter((song) => !song.synced).length}곡)
-          </button>}
+      {(showSort || canSelect) && !selecting && <div className="library-toolbar">
+        <strong>{term ? '검색 결과' : activeDetail ? '수록곡' : filters.find(item => item[0] === category)?.[1]} {visible.length}곡</strong>
+        {showSort && <select aria-label="정렬" value={sort} onChange={e => updateFilters({ sort: e.target.value })}>
+          {SORTS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select>}
+        {canSelect && <button className="select-toggle" onClick={startSelecting}>선택</button>}
+      </div>}
+      {active && jump && <Sheet title="초성 바로가기" close={() => setJump(false)}>
+        <div className="letter-index">{[...initials].map(([label,index]) =>
+          <button key={label} onClick={() => {
+            setJump(false);
+            requestAnimationFrame(() => songList.current?.children[index]?.scrollIntoView({ block: 'start' }));
+          }}>{label}</button>)}</div>
+      </Sheet>}
+      {active && manage && <Sheet title="보관함 관리" close={() => setManage(false)}>
+        <div className="sheet-menu">
+          <button onClick={() => editPlaylist()}><ListPlus/>새 플레이리스트</button>
+          {bulkLyrics?.running ? <button onClick={() => send('cancelBulkLyrics')}>
+            <X/>가사 찾기 중지 ({bulkLyrics.done}/{bulkLyrics.total}곡)</button>
+            : songs.some(song => !song.synced) && <button onClick={() => send('bulkLyrics')}><Search/>
+              가사 일괄 찾기 ({songs.filter(song => !song.synced).length}곡)</button>}
+          <hr/>
+          <button onClick={() => manageLibrary('importLibrary')}><ArrowDown/>백업 가져오기</button>
+          <button onClick={() => manageLibrary('exportLibrary')}><ArrowUp/>백업 내보내기</button>
+          <button onClick={() => manageLibrary('importM3u')}><ArrowDown/>M3U 가져오기</button>
+          <button onClick={() => manageLibrary('exportM3u', { playlistId: '' })}><ArrowUp/>전체 M3U 내보내기</button>
         </div>
-      )}
-      {!activeDetail && <div className="backup-row">
-        <button type="button" className="text-button" onClick={() => send('exportLibrary')}>백업 내보내기</button>
-        <button type="button" className="text-button" onClick={() => send('importLibrary')}>백업 가져오기</button>
-        <button type="button" className="text-button" onClick={() => send('importM3u')}>M3U 가져오기</button>
-        <button type="button" className="text-button" onClick={() => send('exportM3u', { playlistId: '' })}>전체 M3U</button>
-      </div>}
-      {!activeDetail && <button type="button" className="add-playlist" onClick={newPlaylist}>
-        <span className="song-icon"><Plus size={18} aria-hidden="true" /></span><span>새 플레이리스트</span>
-        <ChevronRight size={17} aria-hidden="true" />
-      </button>}
+      </Sheet>}
+      {bulkLyrics?.running && <button className="text-button" onClick={() => setManage(true)}>
+        {bulkLyrics.done}/{bulkLyrics.total}곡 가사 찾는 중…</button>}
       {activeDetail && scopedTracks.length > 0 && <GlassButton size="lg" className="play-all" material="tinted" pull={false}
         disabled={!playback.ready} icon={<Play aria-hidden="true" />} iconPosition="start"
         onClick={() => play(scopedTracks[0].id)}>전체 재생</GlassButton>}
@@ -259,110 +342,27 @@ function LibraryView({ active, library, playback, savedPlaylist, lyricsCandidate
         </section>
       )}
 
-      {grouped ? <GroupList type={category} songs={songs} term={term} select={selectDetail} />
-        : groupedPlaylists ? <GroupButtons
+      {grouped ? <GroupList grid={grid} type={category} songs={songs} term={term} select={selectDetail} />
+        : groupedPlaylists ? <GroupButtons grid={grid}
           groups={browseLists.filter((entry) => includes(entry.name, term)).map((entry) => ({
-            id: entry.id, title: entry.name, count: entry.tracks.length, cover: songMap.get(entry.tracks[0]),
+            id: entry.id, title: entry.name, count: entry.tracks.length, cover: songMap.get(entry.tracks[0]), covers: entry.tracks.slice(0, 4).map(id => songMap.get(id)).filter(Boolean),
           }))}
           empty={term ? '일치하는 플레이리스트가 없습니다.' : '새 플레이리스트에 원하는 곡을 모아 보세요.'}
           icon={ListMusic} select={(id) => selectDetail('playlist', id)} />
         : smartGroups ? <GroupButtons
-          groups={SMART_LISTS.map(([id, label]) => ({ id, title: label, count: songs.filter((song) => matchesSmart(song, id)).length }))}
-          empty="곡을 저장하면 스마트 목록이 만들어집니다."
+          groups={SMART_LISTS.filter(([,label]) => includes(label, term)).map(([id, label]) => ({ id, title: label, count: songs.filter((song) => matchesSmart(song, id)).length }))}
+          empty={term ? '검색 결과가 없습니다.' : '곡을 저장하면 스마트 목록이 만들어집니다.'}
           icon={Sparkles} select={(id) => selectDetail('smart', id)} />
-        : visible.length > 0 ? <ul className="panel song-list" aria-label="음원 목록">
+        : visible.length > 0 ? <ul ref={songList} className="panel song-list" aria-label="음원 목록">
           {visible.map((song) => <SongRow key={song.id} song={song} favorite={favoritesSet.has(song.id)}
             playing={playback.id === song.id && playback.playing} active={playback.id === song.id}
-            enabled={Boolean(playback.ready)} allowRemove={!activeDetail && category === 'all'} play={play}
+            enabled={Boolean(playback.ready)} inspect={inspect} play={play}
             selecting={selecting} selected={selected.has(song.id)} onToggleSelect={toggleSelected}
-            onLongPress={(target) => setActionSong(target)} />)}
+            onLongPress={target => { setSelecting(true); setSelected(new Set([target.id])); }} />)}
         </ul> : <LibraryEmpty text={term ? '검색 결과가 없습니다.'
           : activeDetail && detail.type === 'smart' ? '조건에 맞는 곡이 없습니다.'
           : category === 'favorites' ? '즐겨찾기에 넣은 곡이 없습니다.'
           : activeDetail ? '아직 이 목록에 저장된 곡이 없습니다.' : '다운로드한 MP3가 여기에 표시됩니다.'} />}
-
-      {actionSong && (
-        <div className="exit-overlay" onClick={() => setActionSong(null)}>
-          <div className="exit-card" role="alertdialog" aria-modal="true" aria-label="곡 메뉴" onClick={(event) => event.stopPropagation()}>
-            <span className="exit-icon"><Music2 size={22} aria-hidden="true" /></span>
-            <h2>{actionSong.title}</h2>
-            <p>{actionSong.artist || '가수 미상'}</p>
-            <div className="song-action-list">
-              <button type="button" onClick={() => { send('queueNext', { id: actionSong.id }); setActionSong(null); }}>
-                <ListPlus size={18} aria-hidden="true" /> 다음에 재생
-              </button>
-              <button type="button" onClick={() => {
-                setTagEdit({ id: actionSong.id, title: actionSong.title, artist: actionSong.artist || '', album: actionSong.album || '' });
-                setActionSong(null);
-              }}><Pencil size={18} aria-hidden="true" /> 태그 정보 수정</button>
-              <button type="button" onClick={() => { send('pickCover', { id: actionSong.id }); setActionSong(null); }}>
-                <Image size={18} aria-hidden="true" /> 커버 변경
-              </button>
-              <button type="button" className="danger" onClick={() => { setDeleteSong(actionSong); setActionSong(null); }}>
-                <Trash2 size={18} aria-hidden="true" /> 파일 삭제
-              </button>
-              <button type="button" onClick={() => setActionSong(null)}>취소</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {tagEdit && (
-        <form className="exit-overlay" aria-label="태그 정보 수정" onSubmit={(event) => {
-          event.preventDefault();
-          if (tagEdit.title.trim()) { send('updateTags', tagEdit); setTagEdit(null); }
-        }} onClick={() => setTagEdit(null)}>
-          <div className="exit-card tag-edit-card" onClick={(event) => event.stopPropagation()}>
-            <h2>태그 정보 수정</h2>
-            {Object.entries({ title: '곡명', artist: '가수', album: '앨범' }).map(([field, label]) => (
-              <label key={field}>{label}
-                <input value={tagEdit[field]} maxLength={500} required={field === 'title'}
-                  onFocus={(event) => setTimeout(() => event.target.scrollIntoView({ block: 'center' }), 350)}
-                  onChange={(event) => setTagEdit({ ...tagEdit, [field]: event.target.value })} />
-              </label>
-            ))}
-            <button type="button" className="lyrics-search-btn" disabled={lyricsSearching}
-              onClick={() => send('searchLyrics', tagEdit)}>
-              <Search size={17} aria-hidden="true" /> {lyricsSearching ? '가사 검색 중…' : '가사 다시 찾기'}
-            </button>
-            {lyricsCandidates && lyricsCandidates.length > 0 && (
-              <div className="lyrics-candidates">
-                {lyricsCandidates.map((candidate) => (
-                  <button type="button" key={candidate.id} className="lyrics-candidate"
-                    onClick={() => { send('applyLyrics', { id: tagEdit.id, candidateId: candidate.id }); setTagEdit(null); }}>
-                    <span className="entry-text">
-                      <span className="entry-title">{candidate.title}</span>
-                      <span className="entry-meta">{candidate.artist}{candidate.duration > 0 ? ` · ${durationText(candidate.duration)}` : ''}</span>
-                    </span>
-                    {candidate.synced && <span className="sync-badge">싱크</span>}
-                  </button>
-                ))}
-              </div>
-            )}
-            {lyricsCandidates && lyricsCandidates.length === 0 && !lyricsSearching && (
-              <p className="lyrics-none">일치하는 가사가 없습니다. 제목·가수명을 정리한 뒤 다시 검색해 보세요.</p>
-            )}
-            <div className="exit-actions">
-              <button type="button" onClick={() => setTagEdit(null)}>취소</button>
-              <button type="submit" className="exit-confirm" disabled={!tagEdit.title.trim()}>저장</button>
-            </div>
-          </div>
-        </form>
-      )}
-
-      {deleteSong && (
-        <div className="exit-overlay" onClick={() => setDeleteSong(null)}>
-          <div className="exit-card" role="alertdialog" aria-modal="true" aria-label="파일 삭제 확인" onClick={(event) => event.stopPropagation()}>
-            <span className="exit-icon danger-icon"><Trash2 size={22} aria-hidden="true" /></span>
-            <h2>파일을 삭제할까요?</h2>
-            <p>{deleteSong.title} 파일을 기기에서 완전히 삭제합니다.</p>
-            <div className="exit-actions">
-              <button type="button" onClick={() => setDeleteSong(null)}>취소</button>
-              <button type="button" className="delete-confirm-btn" onClick={() => { send('deleteSongFile', { id: deleteSong.id }); setDeleteSong(null); }}>삭제</button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {batchPanel === 'playlist' && (
         <div className="exit-overlay" onClick={() => setBatchPanel('')}>
@@ -444,21 +444,20 @@ function sameLibraryProps(prev, next) {
   return prev.active === next.active && prev.library === next.library
     && a.id === b.id && a.playing === b.playing && a.ready === b.ready && a.message === b.message
     && prev.savedPlaylist === next.savedPlaylist
-    && prev.lyricsCandidates === next.lyricsCandidates
-    && prev.lyricsSearching === next.lyricsSearching
     && bulkA.running === bulkB.running && bulkA.done === bulkB.done && bulkA.total === bulkB.total;
 }
 
 export const Library = memo(LibraryView, sameLibraryProps);
 
-function SongRow({ song, favorite, active, playing, enabled, allowRemove, play, onLongPress,
+function SongRow({ song, favorite, active, playing, enabled, inspect, play, onLongPress,
   selecting, selected, onToggleSelect }) {
   const pressTimer = useRef(null);
   const longPressed = useRef(false);
 
+  useEffect(() => pressEnd, []);
   function pressStart() {
-    if (selecting) return;
     longPressed.current = false;
+    if (selecting) return;
     pressTimer.current = setTimeout(() => {
       longPressed.current = true;
       navigator.vibrate?.(15);
@@ -478,17 +477,19 @@ function SongRow({ song, favorite, active, playing, enabled, allowRemove, play, 
       <button type="button" className="song-main" aria-current={active || undefined}
         aria-pressed={selecting ? selected : undefined} disabled={!enabled && !selecting}
         onPointerDown={pressStart} onPointerUp={pressEnd} onPointerLeave={pressEnd} onPointerCancel={pressEnd}
-        onContextMenu={(event) => { event.preventDefault(); if (!selecting) onLongPress?.(song); }}
+        onContextMenu={(event) => { event.preventDefault();
+          pressEnd();
+          if (!selecting && !longPressed.current) { longPressed.current = true; onLongPress(song); } }}
         onClick={() => {
-          if (selecting) { onToggleSelect?.(song.id); return; }
           if (longPressed.current) { longPressed.current = false; return; }
+          if (selecting) { onToggleSelect?.(song.id); return; }
           play(song.id);
         }}>
         {selecting && <span className={`select-check ${selected ? 'checked' : ''}`} aria-hidden="true">
           {selected && <Check size={14} strokeWidth={3} />}
         </span>}
         <span className="row-art"><Cover song={song} className="song-cover" />
-          {playing && <span className="playing-marker"><AudioLines size={15} aria-hidden="true" /></span>}
+          {playing && <span className="playing-marker"><span className="playing-bars" aria-label="재생 중"><i/><i/><i/></span></span>}
         </span>
         <span className="song-copy"><strong>{song.title}
           {song.synced ? <span className="lyrics-badge synced">싱크</span>
@@ -499,13 +500,13 @@ function SongRow({ song, favorite, active, playing, enabled, allowRemove, play, 
       </button>
       {!selecting && <button type="button" className="row-action row-heart" aria-label={`${song.title} ${favorite ? '즐겨찾기 해제' : '즐겨찾기에 추가'}`}
         aria-pressed={favorite} onClick={() => send('favorite', { id: song.id })}><Heart size={17} fill={favorite ? 'currentColor' : 'none'} /></button>}
-      {!selecting && allowRemove && <button type="button" className="row-action" aria-label={`${song.title}을 전체 곡 목록에서 제거`}
-        onClick={() => send('removeTrack', { id: song.id })}><X size={16} /></button>}
+      {!selecting && <button type="button" className="row-action" aria-label={song.title + ' 곡 상세'}
+        onClick={() => inspect(song.id)}><Ellipsis size={20}/></button>}
     </li>
   );
 }
 
-function GroupList({ type, songs, term, select }) {
+function GroupList({ grid, type, songs, term, select }) {
   const buckets = new Map();
   for (const song of songs) {
     const id = song[type];
@@ -515,15 +516,17 @@ function GroupList({ type, songs, term, select }) {
   }
   const groups = [...buckets.values()].filter(({ title }) => includes(title, term))
     .sort((left, right) => left.title.localeCompare(right.title, 'ko'));
-  return <GroupButtons groups={groups} icon={type === 'artist' ? UserRound : Disc3} select={(id) => select(type, id)}
+  return <GroupButtons grid={grid} groups={groups} icon={type === 'artist' ? UserRound : Disc3} select={(id) => select(type, id)}
     empty={term ? '검색 결과가 없습니다.' : '분류할 음원이 없습니다.'} />;
 }
 
-function GroupButtons({ groups, icon: Icon, select, empty }) {
+function GroupButtons({ grid, groups, icon: Icon, select, empty }) {
   if (!groups.length) return <LibraryEmpty text={empty} />;
-  return <ul className="panel song-list">{groups.map((group) => (
+  return <ul className={grid ? 'group-grid' : 'panel song-list'}>{groups.map((group) => (
     <li key={group.id} className="group-row"><button type="button" onClick={() => select(group.id)}>
-      {group.cover ? <Cover song={group.cover} className="song-cover" />
+      {group.covers?.length === 4 ? <span className="mosaic song-cover">
+        {group.covers.map((song,i) => <Cover song={song} key={i}/>)}</span>
+        : group.cover ? <Cover song={group.cover} className="song-cover" />
         : <span className="song-icon"><Icon size={19} aria-hidden="true" /></span>}
       <span className="song-copy"><strong>{group.title}</strong><small>{group.count}곡</small></span>
       <ChevronRight size={18} className="group-chevron" aria-hidden="true" />
@@ -531,9 +534,10 @@ function GroupButtons({ groups, icon: Icon, select, empty }) {
   ))}</ul>;
 }
 
-function PlaylistEditor({ value, setValue, songs, songMap, onCancel }) {
+function PlaylistEditor({ active, value, setValue, songs, songMap, onCancel }) {
   const [query, setQuery] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  useBack(() => setConfirmDelete(false), active && confirmDelete, 60);
   const selected = new Set(value.tracks);
   const available = songs.filter((song) => matchesSong(song, query.trim().toLocaleLowerCase('ko')));
 

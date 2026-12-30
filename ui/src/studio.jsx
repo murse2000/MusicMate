@@ -21,12 +21,11 @@ function Connection({status,scope}) {
   </div>;
 }
 
-export function StudioPanel() {
+export function StudioPanel({ category }) {
   const [state,set] = useState(null);
   const [selected,select] = useState('');
   const [scope,pick] = useState('favorites');
   const [status,report] = useState('');
-  const [theme,tint] = useState(localStorage.albumTheme!=='off');
   useEffect(()=>{
     window.studioState = data => set(JSON.parse(data));
     window.syncInfo = report;
@@ -55,7 +54,7 @@ export function StudioPanel() {
   const options=<><option value="favorites">즐겨찾기</option><option value="all">전체 곡</option>
     {lists.map(l=><option key={l.id} value={l.id}>{l.name}</option>)}</>;
   return <>
-    <section className="panel studio">
+    <section hidden={category !== 'player'} className="panel studio">
       <h2 className="section-label">재생 스튜디오</h2>
       <label>재생 속도 · {c.speed||1}배<input type="range" min=".5" max="2" step=".05" value={c.speed||1} onChange={e=>save({speed:+e.target.value})}/></label>
       <label>크로스페이드 · {c.fade ? c.fade+'초':'끄기'}<input type="range" min="0" max="12" value={c.fade||0} onChange={e=>save({fade:+e.target.value})}/></label>
@@ -64,7 +63,6 @@ export function StudioPanel() {
           const active=c[key]??(key==='smart');
           return <button key={key} aria-pressed={active} className={'effect-chip '+(active?'selected':'')} onClick={()=>save({[key]:!active})}>{label}</button>;
         })}
-        <button className={'effect-chip '+(theme?'selected':'')} onClick={()=>{localStorage.albumTheme=theme?'off':'on';tint(!theme)}}>앨범 색상</button>
       </div>
       <p className="theme-hint">셔플을 켜면 같은 가수와 최근 24시간 동안 들은 곡을 뒤로 보냅니다. 취침 타이머와 구간 반복 중에는 크로스페이드가 쉽니다.</p>
       <h3>사용자 EQ</h3>
@@ -72,9 +70,9 @@ export function StudioPanel() {
         <input type="range" min="-12" max="12" value={bands[i]} onChange={e=>{
           const next=[...bands]; next[i]=+e.target.value; save({bands:next});
         }}/></label>)}
-      <p className="theme-hint">아래 이퀄라이저에서 사용자 프리셋을 선택하세요. 주파수는 기기별로 다릅니다.</p>
+      <p className="theme-hint">위의 이퀄라이저에서 사용자 프리셋을 선택하세요. 주파수는 기기별로 다릅니다.</p>
     </section>
-    <section className="panel studio">
+    <section hidden={category !== 'car'} className="panel studio">
       <h2 className="section-label">Android Auto · 기기별 재생</h2>
       {!allowed && <button className="effect-chip" onClick={()=>send('devices')}>블루투스 기기 접근 허용</button>}
       <label>출력 기기<select value={device} onChange={e=>select(e.target.value)}>
@@ -112,7 +110,7 @@ export function StudioPanel() {
         <p className="theme-hint">차량과 이어폰별로 저장됩니다. 백그라운드 실행 제한에 따라 연결 시 재생이 지연될 수 있습니다.</p>
       </>}
     </section>
-    <section className="panel studio">
+    <section hidden={category !== 'devices'} className="panel studio">
       <h2 className="section-label">음악 파일 전송</h2>
       <label>보낼 음악<select value={scope} onChange={e=>pick(e.target.value)}>{options}</select></label>
       <div className="effect-chips">

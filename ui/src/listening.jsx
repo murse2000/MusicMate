@@ -64,9 +64,11 @@ export function Meter({playing}) {
   return <div className="meter18" ref={ref} aria-hidden="true">{Array.from({length:20},(_,i)=><i key={i}/>)}</div>;
 }
 
-export function useCoverGestures(p) {
+export function useCoverGestures(p, onTap) {
   const origin=useRef(null);
-  if(localStorage.swipes==='off') return {};
+  if (localStorage.swipes === 'off') return {
+    onClick(e) { if (!e.target.closest('button')) onTap(); }
+  };
   return {
     onPointerDown(e) {
       if(!e.isPrimary || !p.ready || e.target.closest('button')) return;
@@ -79,6 +81,7 @@ export function useCoverGestures(p) {
       if(!start || !e.isPrimary) return;
       origin.current=null;
       const dx=e.clientX-start.x,dy=e.clientY-start.y;
+      if (Math.hypot(dx, dy) < 10) onTap();
       if(Math.abs(dx)>55 && Math.abs(dx)>1.4*Math.abs(dy)) send(dx<0?'playNext':'playPrevious');
       if(Math.abs(dy)>36 && Math.abs(dy)>1.4*Math.abs(dx)) send('playVolume',{volume:Math.min(1,Math.max(0,start.v-dy/380))});
     }
@@ -89,6 +92,7 @@ export function Appearance() {
   const [style,choose]=useState(localStorage.deck||'cover');
   const [night,darken]=useState(localStorage.night==='on');
   const [level,setLevel]=useState(Number(localStorage.dim||90));
+  const [theme, tint] = useState(localStorage.albumTheme !== 'off');
   const [meter,setMeter]=useState(localStorage.meter==='on');
   const [swipes,setSwipes]=useState(localStorage.swipes!=='off');
   return <section className="panel studio">
@@ -97,13 +101,15 @@ export function Appearance() {
       <button key={key} className={'effect-chip '+(style===key?'selected':'')} aria-pressed={style===key}
         onClick={()=>{localStorage.deck=key;choose(key)}}>{label}</button>)}</div>
     <div className="effect-chips" style={{marginTop:14}}>
+      <button className={'effect-chip '+(theme?'selected':'')} aria-pressed={theme}
+        onClick={()=>{localStorage.albumTheme=theme?'off':'on';tint(!theme)}}>앨범 색상</button>
       {[[meter,setMeter,'meter','스펙트럼'],[swipes,setSwipes,'swipes','제스처'],[night,darken,'night','OLED 야간']].map(([on,set,key,label])=>
         <button key={key} aria-pressed={on} className={'effect-chip '+(on?'selected':'')}
           onClick={()=>{localStorage[key]=on?'off':'on';set(!on);applyNight()}}>{label}</button>)}
     </div>
     {night && <label>앱 밝기 · {level}%<input type="range" min="40" max="100" value={level}
       onChange={e=>{localStorage.dim=e.target.value;setLevel(+e.target.value);applyNight()}}/></label>}
-    <p className="theme-hint">커버를 좌우로 밀어 곡을 바꾸고 위아래로 밀어 음량을 조절하세요. 가사 화면에서 원하는 줄을 누르면 해당 위치로 이동합니다.</p>
+    <p className="theme-hint">커버를 누르면 전체 가사가 열립니다. 좌우로 밀어 곡을 바꾸고 위아래로 밀어 음량을 조절하세요. 가사 화면에서 원하는 줄을 누르면 해당 위치로 이동합니다.</p>
   </section>;
 }
 

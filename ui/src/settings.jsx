@@ -1,9 +1,10 @@
+import { useBack, usePagePosition, useViewState, rememberPage } from './navigation';
 import {Appearance} from './listening';
 import { VoicePanel } from './voice';
 import { StudioPanel } from "./studio";
 import { useEffect, useState } from 'react';
 import {
-  Ban, Bug, Check, CircleDashed, Clock, Cloud, CloudRain, Flower2, FolderInput, HardDrive, Heart, Image as ImageIcon,
+  ArrowLeft, Car, ChartColumn, ChevronRight, Download, Info, Palette, Search, Watch, X, Ban, Bug, Check, CircleDashed, Clock, Cloud, CloudRain, Flower2, FolderInput, HardDrive, Heart, Image as ImageIcon,
   Leaf, Moon, Orbit, PartyPopper, Pause, RefreshCw, SkipBack, SkipForward, SlidersHorizontal, Snowflake, Sparkles,
   Trash2, Volume2, Waves, Wifi,
 } from 'lucide-react';
@@ -602,11 +603,37 @@ function StoragePanel({ storage, scanning, busy }) {
   );
 }
 
+const sections = [
+  ['player', '재생과 음향', '취침 타이머 · 이퀄라이저 · 재생 속도', SlidersHorizontal, '#ffaac4', '저음 보컬 스튜디오 크로스페이드 무음 건너뛰기 스마트 셔플 EQ 음질 수면 예약 종료'],
+  ['appearance', '화면과 제스처', '플레이어 디자인 · 야간 모드 · 배경 효과', Palette, '#c9b0ff', '앨범 색상 LP CD 미니멀 카세트 커버 스펙트럼 밝기 OLED 테마 스와이프'],
+  ['car', 'Android Auto', '차량 화면 · 음성 검색 · 기기별 재생', Car, '#96caff', '안드로이드 오토 자동차 출퇴근 운전 제미나이 재미나이 Gemini 차플리 블루투스 자동 재생 이어폰 배경색 안내 출근길 퇴근길'],
+  ['download', '다운로드', '음질 · Wi-Fi 전용 · 저장 폴더 이전', Download, '#8cdbcb', '음량 정규화 일괄 변환 다시 변환 와이파이 데이터 mp3'],
+  ['storage', '저장공간과 백업', '보관함 정리 · WebDAV · 앨범아트', HardDrive, '#f8c087', '정리 클라우드 자동 백업 용량 중복 삭제 가사 라이브러리 커버 비밀번호'],
+  ['devices', '워치와 파일 전송', 'Galaxy Watch · PC 연결 · 복원', Watch, '#a0dfeb', '기기 갤럭시 워치 전송 wear os 동기화 음악 WebDAV 백업'],
+  ['reports', '청취 기록', '청취 리포트 · 연말 결산 카드', ChartColumn, '#fcb3e3', '통계 재생 횟수 감상 시간 공유'],
+  ['about', '앱 정보', '현재 버전 · 업데이트 확인', Info, '#d0c4da', 'github 릴리즈 릴리스'],
+];
+
+const searchKey = text => text.toLocaleLowerCase('ko').replace(/[\s·-]/g, '');
+
 export function SettingsScreen({ state, song }) {
-  useEffect(() => { send('loadReport'); }, []);
+  const [category, setCategory] = useViewState('settings-category', '');
+  const [query, setQuery] = useViewState('settings-query', '');
+  const current = sections.find(item => item[0] === category);
+  const term = searchKey(query);
+  const results = sections.filter(([, name, description, , , tags]) =>
+    searchKey([name, description, tags].join(' ')).includes(term));
+  const open = id => { rememberPage(); setCategory(id); };
+  usePagePosition('settings:' + category);
+  useBack(() => {
+    if (current) open('');
+    else if (query) setQuery('');
+    else return false;
+  });
   useEffect(() => {
-    if (!state.storage?.scanned && !state.storage?.scanning) send('scanStorage');
-  }, []);
+    if (category === 'reports') send('loadReport');
+    if (category === 'storage' && !state.storage?.scanned && !state.storage?.scanning) send('scanStorage');
+  }, [category]);
   const selected = AA_THEMES.find(theme => theme.key === state.aaTheme) || AA_THEMES[0];
   const cleanup = state.cleanup && typeof state.cleanup === 'object' ? state.cleanup : {};
   const storage = state.storage && typeof state.storage === 'object' ? state.storage : {};
@@ -614,7 +641,29 @@ export function SettingsScreen({ state, song }) {
   const outdated = state.reencodeOutdated || 0;
   const lastBackup = state.lastBackupAt > 0 ? new Date(state.lastBackupAt).toLocaleString('ko-KR') : '아직 없음';
   return (
-    <section aria-label="설정">
+    <section className="settings-page" aria-label="설정">
+      {current ? <div className="settings-top">
+        <button className="round-btn" aria-label="설정 목록" onClick={() => open('')}><ArrowLeft/></button>
+        <h1>{current[1]}</h1>
+      </div> : <>
+        <h1>설정</h1>
+        <div className="settings-top">
+          <label className="library-search">
+            <Search size={19}/><input type="search" aria-label="설정 검색" value={query}
+              placeholder="설정 검색" onChange={e => setQuery(e.target.value)}/>
+          </label>
+          {query && <button aria-label="검색어 지우기" className="round-btn" onClick={() => setQuery('')}><X/></button>}
+        </div>
+        <nav className="settings-links" aria-label="설정 분류">
+          {results.map(([id,name,desc,Icon,tone]) => <button key={id} onClick={() => open(id)}>
+            <span className="settings-icon" style={{color:tone}}><Icon size={21}/></span>
+            <span><strong>{name}</strong><small>{id === 'about' && state.appVersion ? 'v' + state.appVersion + ' · 업데이트 확인' : desc}</small></span>
+            <ChevronRight size={17}/>
+          </button>)}
+        </nav>
+        {!results.length && <p role="status" className="theme-hint">일치하는 설정이 없어요. 다른 이름으로 검색해 보세요.</p>}
+      </>}
+      {category === 'car' && <>
       <section className="panel theme-panel" aria-labelledby="theme-heading">
         <h2 id="theme-heading" className="section-label">차량 화면 배경색</h2>
         <CarPreview state={state} theme={selected} song={song} />
@@ -632,7 +681,13 @@ export function SettingsScreen({ state, song }) {
             </button>
           ))}
         </div>
-        <h3 className="theme-sub">배경 효과</h3>
+      </section>
+      <VoicePanel song={song} />
+      </>}
+      {category === 'appearance' && <>
+      <Appearance />
+      <section className="panel theme-panel">
+        <h2 className="section-label">배경 효과</h2>
         <p className="theme-hint">휴대전화 화면 배경과 차량 아트워크에 적용됩니다.</p>
         <div className="effect-chips">
           {BG_EFFECTS.map((fx) => {
@@ -649,8 +704,13 @@ export function SettingsScreen({ state, song }) {
         </div>
       </section>
 
-      <SleepTimerPanel sleepTimer={state.sleepTimer} />
-
+      </>}
+      {category === 'player' && <>
+        <SleepTimerPanel sleepTimer={state.sleepTimer} />
+        <EqualizerPanel value={state.equalizerPreset || 'flat'} />
+      </>}
+      <StudioPanel category={category}/>
+      {category === 'download' && <>
       <section className="panel download-settings-panel" aria-labelledby="download-settings-heading">
         <h2 id="download-settings-heading" className="section-label">다운로드 설정</h2>
         <h3 className="theme-sub">음질</h3>
@@ -704,11 +764,9 @@ export function SettingsScreen({ state, song }) {
         {!reencode.running && outdated === 0 && <p className="theme-hint">모든 곡에 현재 설정이 적용되어 있습니다.</p>}
       </section>
 
-      <VoicePanel song={song} />
-      <Appearance />
-      <StudioPanel />
-      <EqualizerPanel value={state.equalizerPreset || 'flat'} />
-
+      <FolderMigrationPanel state={state} />
+      </>}
+      {category === 'storage' && <>
       <StoragePanel storage={storage} scanning={Boolean(storage.scanning)} busy={Boolean(reencode.running)} />
 
       <section className="panel backup-panel" aria-labelledby="backup-heading">
@@ -730,20 +788,20 @@ export function SettingsScreen({ state, song }) {
 
       <CloudBackupPanel state={state} />
       <CoverFillPanel coverFill={state.coverFill} />
-      <FolderMigrationPanel state={state} />
-
       <CleanupPanel cleanup={cleanup} />
-      <ReportPanel report={state.report} />
-      <YearSummaryPanel report={state.report} />
-
+      </>}
+      {category === 'reports' && <>
+        <ReportPanel report={state.report} />
+        <YearSummaryPanel report={state.report} />
+      </>}
+      {category === 'devices' &&
       <section className="panel watch-panel" aria-labelledby="watch-heading">
         <h2 id="watch-heading" className="section-label">갤럭시 워치 연동</h2>
         <p className="theme-hint">Wear OS 워치용 MusicMate 앱을 설치하면 워치에서 재생/일시정지, 이전·다음 곡, 셔플·반복, 즐겨찾기, 차플리 저장, 음량 조절, 곡 검색, 대기열 확인, 취침 타이머 설정, 빠른 재생과 플레이리스트를 사용할 수 있습니다. 빠른 재생을 누르면 폰 앱이 꺼져 있을 때 자동으로 폰 앱을 엽니다.</p>
         <p className="theme-hint">워치 앱은 실행할 때 GitHub의 워치용 새 버전을 확인해 업데이트 버튼을 표시하고, Wear OS 타일에서 현재 곡과 이전/재생/다음 버튼을 제공합니다.</p>
         <p className="theme-hint">Galaxy Watch4 이상(Wear OS)에서 동작하며, 배포된 워치용 APK를 워치에 설치한 뒤 블루투스로 폰과 연결해 사용하세요.</p>
-      </section>
-
-      <section className="panel version-panel" aria-labelledby="version-heading">
+      </section>}
+      {category === 'about' && <section className="panel version-panel" aria-labelledby="version-heading">
         <h2 id="version-heading" className="section-label">앱 정보</h2>
         <div className="version-row">
           <span className="version-label">현재 버전</span>
@@ -753,7 +811,7 @@ export function SettingsScreen({ state, song }) {
           <RefreshCw size={15} aria-hidden="true" /> 업데이트 확인
         </button>
         <p className="theme-hint">GitHub 최신 릴리스를 확인합니다.</p>
-      </section>
+      </section>}
     </section>
   );
 }
