@@ -234,7 +234,7 @@ public final class PlaybackService extends MediaLibraryService {
         lastPlayback = getSharedPreferences("last_playback", MODE_PRIVATE);
         AudioAttributes audio = new AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build();
-        player = new ExoPlayer.Builder(this).setAudioAttributes(audio, true)
+        player = new ExoPlayer.Builder(this,new Spectrum(this)).setAudioAttributes(audio, true)
                 .setHandleAudioBecomingNoisy(true).setWakeMode(C.WAKE_MODE_LOCAL).build();
         player.setShuffleModeEnabled(lastPlayback.getBoolean("shuffle", false));
         player.setRepeatMode(lastPlayback.getInt("repeat", Player.REPEAT_MODE_OFF));
@@ -249,7 +249,9 @@ public final class PlaybackService extends MediaLibraryService {
                 }
             }
         } catch (RuntimeException ignored) { }
-        applyEqualizer();
+        configureStudio();
+        getSystemService(AudioManager.class).registerAudioDeviceCallback(routes,mainHandler);
+        mainHandler.post(blend);
         player.addListener(new Player.Listener() {
             @Override
             public void onMediaItemTransition(MediaItem mediaItem, int reason) {
@@ -264,6 +266,14 @@ public final class PlaybackService extends MediaLibraryService {
 
             @Override
             public void onEvents(Player source, Player.Events events) {
+                if (incoming != null && handoffAt==0 && (!player.isPlaying() || events.containsAny(
+                        Player.EVENT_POSITION_DISCONTINUITY,Player.EVENT_TIMELINE_CHANGED,
+                        Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED))) endBlend();
+                if (player.getShuffleModeEnabled() && studio.optBoolean("smart",true) &&
+                        (events.contains(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED) ||
+                        (events.contains(Player.EVENT_TIMELINE_CHANGED) && (orderSize != player.getMediaItemCount() ||
+                            (player.getMediaItemCount()>0 && !orderKey.equals(player.getMediaItemAt(0).mediaId))))))
+                    smartOrder();
                 updateCurrentSong();
                 boolean transition = events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION);
                 if (transition) rememberPosition(true);
@@ -283,7 +293,7 @@ public final class PlaybackService extends MediaLibraryService {
                 }
                 if (events.containsAny(Player.EVENT_VOLUME_CHANGED, Player.EVENT_REPEAT_MODE_CHANGED,
                         Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)) {
-                    boolean fadeVolume = sleepEndsAt > 0 && lastSleepVolume >= 0f
+                    boolean fadeVolume = incoming != null || sleepEndsAt > 0 && lastSleepVolume >= 0f
                             && Math.abs(player.getVolume() - lastSleepVolume) < 0.001f;
                     SharedPreferences.Editor editor = lastPlayback.edit()
                             .putBoolean("shuffle", player.getShuffleModeEnabled()).putInt("repeat", player.getRepeatMode());
@@ -302,6 +312,14 @@ public final class PlaybackService extends MediaLibraryService {
         Player mediaPlayer = new ForwardingPlayer(player) {
             @Override public MediaMetadata getMediaMetadata() {
                 MediaMetadata metadata = super.getMediaMetadata();
+                MediaItem playing=player.getCurrentMediaItem();
+                if(playing!=null) {
+                    String id=songKey(playing.mediaId);
+                    AudioLibrary.Song current=library.find(id);
+                    if(current!=null) metadata=metadata.buildUpon()
+                            .setUserRating(new androidx.media3.common.HeartRating(library.isFavorite(id)))
+                            .setArtworkUri(PlaybackArtworkProvider.uri(PlaybackService.this,current)).build();
+                }
                 if (metadata.artworkUri == null || metadata.artworkData == null) return metadata;
                 return metadata.buildUpon().setArtworkData(null, null).build();
             }
@@ -401,10 +419,149 @@ public final class PlaybackService extends MediaLibraryService {
         MusicSession.get(getApplicationContext()).refresh();
     }
 
+    static boolean loopActive;
+    private JSONObject studio = new JSONObject(), profile = new JSONObject();
+    private int orderSize = -1;
+    private String orderKey = "";
+    private String output = "";
+    private final android.media.AudioDeviceCallback routes = new android.media.AudioDeviceCallback() {
+        @Override public void onAudioDevicesAdded(android.media.AudioDeviceInfo[] devices) { configureStudio(); }
+        @Override public void onAudioDevicesRemoved(android.media.AudioDeviceInfo[] devices) { configureStudio(); }
+    };
+
+    static void reloadStudio() {
+        PlaybackService service = activeInstance;
+        if(service != null) service.configureStudio();
+    }
+
+    private void configureStudio() {
+        if(player == null) return;
+        endBlend();
+        boolean wasSmart=studio.optBoolean("smart",true);
+        studio = Studio.read(this);
+        output = Studio.output(this);
+        profile = studio.optJSONObject(output);
+        if(profile == null) profile = new JSONObject();
+        player.setPlaybackSpeed((float)Math.max(.5,Math.min(2,studio.optDouble("speed",1))));
+        player.setSkipSilenceEnabled(studio.optBoolean("silence"));
+        applyEqualizer();
+        if(wasSmart!=studio.optBoolean("smart",true)) {
+            if(wasSmart) player.setShuffleOrder(new androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder(player.getMediaItemCount()));
+            else if(player.getShuffleModeEnabled()) smartOrder();
+        }
+    }
+
+    private void smartOrder() {
+        int count = player.getMediaItemCount();
+        orderSize = count;
+        orderKey = count==0?"":player.getMediaItemAt(0).mediaId;
+        if(count < 2) return;
+        java.util.LinkedList<Integer> pool = new java.util.LinkedList<>();
+        String[] artist = new String[count];
+        long[] recent = new long[count];
+        int[] order = new int[count];
+        order[0] = Math.max(0,player.getCurrentMediaItemIndex());
+        for(int i=0;i<count;i++) {
+            AudioLibrary.Song song = library.find(songKey(player.getMediaItemAt(i).mediaId));
+            artist[i] = song == null ? "" : song.artist();
+            recent[i] = song == null ? 0 : song.lastPlayedAt();
+            if(i!=order[0]) pool.add(i);
+        }
+        java.util.Collections.shuffle(pool);
+        long cutoff = System.currentTimeMillis()-86400000L;
+        pool.sort(java.util.Comparator.comparingInt(i -> recent[i]>cutoff ? 1 : 0));
+        for(int i=1;i<count;i++) {
+            var candidates=pool.iterator();
+            int chosen=-1;
+            for(int tries=0;tries<64 && candidates.hasNext();tries++) {
+                int candidate=candidates.next();
+                if(!artist[order[i-1]].equals(artist[candidate])) {
+                    chosen=candidate;
+                    candidates.remove();
+                    break;
+                }
+            }
+            order[i]=chosen<0?pool.removeFirst():chosen;
+        }
+        player.setShuffleOrder(new androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder(order,System.nanoTime()));
+    }
+
+    private ExoPlayer incoming;
+    private float baseVolume;
+    private long handoffAt;
+    private long readyAt;
+    private int target;
+    private void endBlend() {
+        if(incoming == null) return;
+        ExoPlayer old = incoming;
+        incoming = null;
+        handoffAt=readyAt=0;
+        old.release();
+        player.setVolume(baseVolume);
+    }
+
+    private final Runnable blend = new Runnable() {
+        @Override public void run() {
+            if(handoffAt!=0) {
+                long now=android.os.SystemClock.elapsedRealtime();
+                if(!player.getPlayWhenReady() || player.getCurrentMediaItemIndex()!=target ||
+                        now-handoffAt>1200 || !incoming.isPlaying() || player.getPlaybackSuppressionReason()!=0) {
+                    endBlend();
+                } else if(player.isPlaying()) {
+                    if(readyAt==0) readyAt=now;
+                    float part=Math.min(1,(now-readyAt)/160f);
+                    player.setVolume(baseVolume*part);
+                    incoming.setVolume(baseVolume*(1-part));
+                    if(part>=1) endBlend();
+                }
+                mainHandler.postDelayed(this,20);
+                return;
+            }
+            int seconds = Math.min(12,studio.optInt("fade"));
+            long left = player.getDuration()-player.getCurrentPosition();
+            int next = player.getNextMediaItemIndex();
+            if(seconds<=0 || !player.isPlaying() || sleepStopAfterSong || sleepEndsAt>0 || loopActive ||
+                    next<0 || next==player.getCurrentMediaItemIndex() || left<=0 ||
+                    player.getDuration()<=seconds*1000L || left>seconds*1000L) {
+                endBlend();
+            } else if(incoming==null && left>350) {
+                target=next;
+                baseVolume=player.getVolume();
+                incoming=new ExoPlayer.Builder(PlaybackService.this)
+                        .setAudioAttributes(player.getAudioAttributes(),false).setHandleAudioBecomingNoisy(true).build();
+                incoming.setSkipSilenceEnabled(player.getSkipSilenceEnabled());
+                if(audioSessionId>0) incoming.setAudioSessionId(audioSessionId);
+                incoming.setMediaItem(player.getMediaItemAt(next));
+                incoming.setPlaybackParameters(player.getPlaybackParameters());
+                incoming.setVolume(0);
+                incoming.prepare();
+                incoming.play();
+            } else if(incoming!=null && incoming.isPlaying()) {
+                float fraction=Math.min(1f,left/(seconds*1000f));
+                if(incoming.getDuration()>0 && incoming.getDuration()<seconds*1000L+500) {
+                    endBlend();
+                    mainHandler.postDelayed(this,Math.max(200,left));
+                    return;
+                }
+                player.setVolume(baseVolume*(float)Math.sin(fraction*Math.PI/2));
+                incoming.setVolume(baseVolume*(float)Math.cos(fraction*Math.PI/2));
+                if(left<Math.min(360,seconds*160) || (incoming.getDuration()>0 && incoming.getDuration()-incoming.getCurrentPosition()<200)) {
+                    long offset=incoming.getCurrentPosition();
+                    handoffAt=android.os.SystemClock.elapsedRealtime();
+                    player.setVolume(0);
+                    incoming.setVolume(baseVolume);
+                    player.seekTo(target,offset);
+                }
+            } else if(incoming!=null && incoming.getPlayerError()!=null) endBlend();
+            mainHandler.postDelayed(this,incoming!=null?40:seconds>0 && player.isPlaying()?180:1000);
+        }
+    };
+
     private void applyEqualizer() {
         if (player == null) return;
         releaseEqualizer();
-        String preset = getSharedPreferences("music", MODE_PRIVATE).getString("equalizerPreset", "flat");
+        String preset = profile.optString("eq","");
+        if (preset.isEmpty()) preset = getSharedPreferences("music", MODE_PRIVATE).getString("equalizerPreset", "flat");
         if (preset == null || preset.isEmpty() || "flat".equals(preset) || equalizerFailed || audioSessionId <= 0) {
             return;
         }
@@ -417,6 +574,10 @@ public final class PlaybackService extends MediaLibraryService {
                 float f = bands <= 1 ? 0.5f : (float) band / (bands - 1);
                 float level;
                 switch (preset) {
+                    case "custom" -> {
+                        org.json.JSONArray levels = studio.optJSONArray("bands");
+                        level = levels == null ? 0 : levels.optInt(Math.round(f * 4)) * 100f;
+                    }
                     case "bass" -> level = f < 0.34f ? top * (1f - f / 0.34f) * 0.85f : 0f;
                     case "vocal" -> level = (f >= 0.25f && f <= 0.75f) ? top * 0.62f : -top * 0.1f;
                     case "rock" -> level = f < 0.34f ? top * (0.9f - f * 1.6f)
@@ -468,6 +629,10 @@ public final class PlaybackService extends MediaLibraryService {
 
     @Override
     public void onDestroy() {
+        mainHandler.removeCallbacks(blend);
+        getSystemService(AudioManager.class).unregisterAudioDeviceCallback(routes);
+        endBlend();
+        loopActive = false;
         mainHandler.removeCallbacks(wearPublish);
         mainHandler.removeCallbacks(sleepTick);
         mainHandler.removeCallbacks(widgetUpdate);
@@ -816,7 +981,7 @@ public final class PlaybackService extends MediaLibraryService {
     private void updatePlaybackButtons() {
         MediaItem current = player.getCurrentMediaItem();
         List<CommandButton> buttons = Collections.emptyList();
-        if (current != null && library.find(current.mediaId) != null) {
+        if (current != null && library.find(songKey(current.mediaId)) != null) {
             boolean saved = library.playlists().stream().anyMatch(list ->
                     CAR_PLAYLIST.equals(list.name()) && list.tracks().contains(current.mediaId));
             CommandButton shuffle = player.getShuffleModeEnabled()
@@ -827,12 +992,17 @@ public final class PlaybackService extends MediaLibraryService {
                 case Player.REPEAT_MODE_ONE -> modeButton(CommandButton.ICON_REPEAT_ONE, "반복 끄기", REPEAT);
                 default -> modeButton(CommandButton.ICON_REPEAT_OFF, "전체 반복 켜기", REPEAT);
             };
-            buttons = Arrays.asList(library.isFavorite(current.mediaId) ? REMOVE_FAVORITE_BUTTON : ADD_FAVORITE_BUTTON,
+            buttons = Arrays.asList(library.isFavorite(songKey(current.mediaId)) ? REMOVE_FAVORITE_BUTTON : ADD_FAVORITE_BUTTON,
                     shuffle, repeat, saved ? SAVED_TO_CAR_BUTTON : ADD_TO_CAR_BUTTON);
         }
         if (session == null || buttons.equals(playbackButtons)) return;
         playbackButtons = buttons;
         session.setMediaButtonPreferences(buttons);
+    }
+
+    private static boolean systemControls(MediaSession.ControllerInfo controller) {
+        return controller.isPackageNameVerified() && controller.isTrusted()
+                && "com.android.systemui".equals(controller.getPackageName());
     }
 
     private static boolean canControlLibrary(MediaSession.ControllerInfo controller) {
@@ -850,6 +1020,11 @@ public final class PlaybackService extends MediaLibraryService {
                                 .buildUpon().add(ADD_FAVORITE).add(REMOVE_FAVORITE).add(ADD_TO_CAR_PLAYLIST)
                                 .add(SHUFFLE).add(REPEAT).build())
                         .build();
+            }
+            if (systemControls(controller)) {
+                return new MediaSession.ConnectionResult.AcceptedResultBuilder(mediaSession)
+                        .setAvailableSessionCommands(MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
+                                .buildUpon().add(ADD_FAVORITE).add(REMOVE_FAVORITE).build()).build();
             }
             if (controller.isTrusted()
                     || "com.android.systemui".equals(controller.getPackageName())) {
@@ -879,11 +1054,12 @@ public final class PlaybackService extends MediaLibraryService {
                     && !ADD_TO_CAR_PLAYLIST.equals(command) && !SHUFFLE.equals(command) && !REPEAT.equals(command)) {
                 return MediaLibrarySession.Callback.super.onCustomCommand(session, controller, command, args);
             }
-            if (!canControlLibrary(controller)) {
+            if (!canControlLibrary(controller) && !(systemControls(controller)
+                    && (ADD_FAVORITE.equals(command) || REMOVE_FAVORITE.equals(command)))) {
                 return Futures.immediateFuture(new SessionResult(SessionError.ERROR_PERMISSION_DENIED));
             }
             MediaItem current = player.getCurrentMediaItem();
-            if (current == null || library.find(current.mediaId) == null) {
+            if (current == null || library.find(songKey(current.mediaId)) == null) {
                 return Futures.immediateFuture(new SessionResult(SessionError.ERROR_BAD_VALUE));
             }
             if (SHUFFLE.equals(command) || REPEAT.equals(command)) {
@@ -895,7 +1071,7 @@ public final class PlaybackService extends MediaLibraryService {
                 return Futures.immediateFuture(new SessionResult(addToCarPlaylist(current)
                         ? SessionResult.RESULT_SUCCESS : SessionError.ERROR_BAD_VALUE));
             }
-            if (!library.setFavorite(current.mediaId, ADD_FAVORITE.equals(command))) {
+            if (!library.setFavorite(songKey(current.mediaId), ADD_FAVORITE.equals(command))) {
                 return Futures.immediateFuture(new SessionResult(SessionError.ERROR_BAD_VALUE));
             }
             updatePlaybackButtons();

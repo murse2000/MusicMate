@@ -380,7 +380,7 @@ final class MusicSession {
             new java.util.HashSet<>(java.util.Arrays.asList("flat", "bass", "vocal", "rock"));
 
     void setEqualizerPreset(String preset) {
-        if (preset == null || !EQ_PRESETS.contains(preset)) return;
+        if (preset == null || (!EQ_PRESETS.contains(preset) && !"custom".equals(preset))) return;
         preferences.edit().putString("equalizerPreset", preset).apply();
         refresh();
     }

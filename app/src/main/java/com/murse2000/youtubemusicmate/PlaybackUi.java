@@ -186,7 +186,7 @@ final class PlaybackUi {
         error = "";
         loopTrackId = current.mediaId;
         loopA = Math.max(0, player.getCurrentPosition());
-        if (loopB >= 0 && loopB <= loopA) loopB = -1;
+        if (loopB >= 0 && loopB <= loopA) { loopB = -1; PlaybackService.loopActive = false; }
         refresh();
     }
 
@@ -207,10 +207,12 @@ final class PlaybackUi {
         }
         error = "";
         loopB = position;
+        PlaybackService.loopActive = true;
         refresh();
     }
 
     void clearLoop() {
+        PlaybackService.loopActive = false;
         loopA = -1;
         loopB = -1;
         loopTrackId = "";
@@ -260,6 +262,7 @@ final class PlaybackUi {
                     if (!current.mediaId.equals(loopTrackId)) {
                         loopA = -1;
                         loopB = -1;
+                        PlaybackService.loopActive = false;
                         loopTrackId = "";
                     }
                 }
@@ -294,6 +297,7 @@ final class PlaybackUi {
 
     void close() {
         released = true;
+        PlaybackService.loopActive = false;
         main.removeCallbacks(tick);
         MediaController.releaseFuture(connection);
     }

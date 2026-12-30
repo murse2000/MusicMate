@@ -85,6 +85,10 @@ public final class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        transfers=new Transfers(this,message->runOnUiThread(()->{
+            transferInfo=message;
+            sendToPage("syncInfo",message);
+        }));
         session = MusicSession.get(getApplicationContext());
         library = AudioLibrary.get(getApplicationContext());
         details = new TrackDetails(getApplicationContext());
@@ -96,6 +100,7 @@ public final class MainActivity extends Activity {
         page = new WebView(this);
         page.setBackgroundColor(0xff120e18);
         page.getSettings().setJavaScriptEnabled(true);
+        page.getSettings().setDomStorageEnabled(true);
         page.getSettings().setAllowFileAccess(false);
         page.getSettings().setAllowContentAccess(false);
         page.getSettings().setSupportMultipleWindows(false);
@@ -196,7 +201,7 @@ public final class MainActivity extends Activity {
         // 화면이 백그라운드(주머니 속 차량 재생 등)일 때는 WebView로 보내지 않는다.
         // 복귀(onResume) 때 현재 상태를 다시 보내 맞춘다.
         if (ready && resumed && page != null) {
-            page.evaluateJavascript("window." + callback + "(" + JSONObject.quote(data) + ")", null);
+            page.evaluateJavascript("window." + callback + "?.(" + JSONObject.quote(data) + ")", null);
         }
     }
 
@@ -289,6 +294,28 @@ public final class MainActivity extends Activity {
             selectTab("home");
             playback.play(song.id(), library.snapshot());
         } else session.showMessage("재생목록에서 제거한 MP3입니다. 재생목록에서 다시 추가할 수 있습니다.");
+    }
+
+    private Transfers transfers;
+    private String transferInfo="";
+    private java.util.concurrent.Future<?> waveJob, wordJob;
+
+    private void searchWords(String term) {
+        if (wordJob != null) wordJob.cancel(true);
+        wordJob = detailWorker.submit(() -> {
+            org.json.JSONArray ids=MediaIndex.get(this).search(library.snapshot(),lyricsStore,details,term);
+            if(ids==null) return;
+            try {
+                String payload = new JSONObject().put("term", term).put("ids", ids).toString();
+                runOnUiThread(() -> sendToPage("wordResults", payload));
+            } catch (org.json.JSONException ignored) {}
+        });
+    }
+
+    @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] results) {
+        super.onRequestPermissionsResult(code,permissions,results);
+        if(code==117) try { sendToPage("studioState",Studio.options(this).toString()); }
+        catch(org.json.JSONException ignored) {}
     }
 
     private void showLyrics(String id) {
@@ -593,23 +620,28 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        TransferService.listener=message->{ transferInfo=message; sendToPage("syncInfo",message); };
+        if(!transfers.sharing()) transferInfo=TransferService.current(this);
         session.attach(sessionListener);
         playback.setVisible(true);
         if (ready) {
             session.refresh();
             displayLibrary();
+            if(!transferInfo.isEmpty()) sendToPage("syncInfo",transferInfo);
         }
     }
 
     @Override
     protected void onPause() {
         resumed = false;
+        TransferService.listener=null;
         playback.setVisible(false);
         super.onPause();
     }
 
     @Override
     protected void onDestroy() {
+        transfers.close();
         session.detach(sessionListener);
         library.removeListener(libraryListener);
         library.removeStatsListener(statsListener);
@@ -623,6 +655,7 @@ public final class MainActivity extends Activity {
     }
 
     private final class AppBridge {
+        @JavascriptInterface public String spectrum() { return Spectrum.sample(); }
         @JavascriptInterface
         public void send(String command, String payload) {
             int maxPayload = "shareYearCard".equals(command) ? 2_500_000 : 262_144;
@@ -641,6 +674,47 @@ public final class MainActivity extends Activity {
                                 selectTab(requestedTab);
                                 requestedTab = null;
                             }
+                        }
+                        case "words" -> searchWords(data.optString("term"));
+                        case "wave" -> {
+                            if (waveJob != null) waveJob.cancel(true);
+                            AudioLibrary.Song song = library.find(data.optString("id"));
+                            if (song != null) waveJob = detailWorker.submit(() -> {
+                                String result = MediaIndex.get(MainActivity.this).waveform(song);
+                                if(result!=null) runOnUiThread(() -> sendToPage("waveResult",result));
+                            });
+                        }
+                        case "studio" -> {
+                            sendToPage("studioState",Studio.options(MainActivity.this).toString());
+                            sendToPage("syncInfo",transferInfo);
+                        }
+                        case "devices" -> {
+                            if(android.os.Build.VERSION.SDK_INT>=31) requestPermissions(new String[]{"android.permission.BLUETOOTH_CONNECT"},117);
+                        }
+                        case "saveStudio" -> {
+                            getSharedPreferences("studio",0).edit().putString("config",data.toString()).apply();
+                            PlaybackService.reloadStudio();
+                        }
+                        case "transfer" -> {
+                            String action=data.optString("action"), scope=data.optString("scope");
+                            switch(action) {
+                                case "approve","deny" -> transfers.approve(action.equals("approve"));
+                                case "start","stop" -> {
+                                    if("start".equals(action) && TransferService.running)
+                                        sendToPage("syncInfo","전송 완료 후 PC 연결을 열어 주세요.");
+                                    else transfers.run(action,scope);
+                                }
+                                default -> {
+                                    if(transfers.sharing()) transfers.run("stop","");
+                                    TransferService.start(MainActivity.this,action,scope);
+                                }
+                            }
+                        }
+                        case "copyPc" -> {
+                            String url=data.optString("url");
+                            if(transfers.sharing() && transferInfo.startsWith(url+"|") && url.startsWith("http://"))
+                                getSystemService(android.content.ClipboardManager.class).setPrimaryClip(
+                                    android.content.ClipData.newPlainText("MusicMate",url));
                         }
                         case "paste" -> paste();
                         case "inspect" -> session.inspect(data.optString("url"));

@@ -692,3 +692,12 @@ body.xmas-theme .app-frame::after {
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: 0.01ms !important; }
 }
+
+.player-screen .song-heading p, .player-screen .time-labels {color:var(--album,#ffc0d4)}
+.player-screen .player-cover {box-shadow:0 14px 50px color-mix(in srgb,var(--album,#ff78ac) 32%,transparent)}
+.player-screen .player-slider {accent-color:var(--album,#ff78ac)}
+
+.studio label {display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:14px;margin:16px 0}
+.studio input,.studio select {width:55%;accent-color:#ff8db2}
+.studio select {padding:9px;background:#342332;color:white;border-radius:12px;border:1px solid #ffffff30}
+.studio h3 {font-size:15px;margin-top:20px}

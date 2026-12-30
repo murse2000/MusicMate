@@ -11,8 +11,8 @@ android {
         applicationId 'com.murse2000.youtubemusicmate'
         minSdk 30
         targetSdk 35
-        versionCode 34
-        versionName '0.15.0'
+        versionCode 37
+        versionName '0.18.0'
     }
 
     buildFeatures { buildConfig true }

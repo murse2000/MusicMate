@@ -1,3 +1,5 @@
+import {Appearance} from './listening';
+import { StudioPanel } from "./studio";
 import { useEffect, useState } from 'react';
 import {
   Ban, Bug, Check, CircleDashed, Clock, Cloud, CloudRain, Flower2, FolderInput, HardDrive, Heart, Image as ImageIcon,
@@ -254,7 +256,7 @@ function SleepTimerPanel({ sleepTimer }) {
 
 function EqualizerPanel({ value }) {
   const PRESETS = [
-    ['flat', '플랫'], ['bass', '저음 강조'], ['vocal', '보컬'], ['rock', '록'],
+    ['flat', '플랫'], ['bass', '저음 강조'], ['vocal', '보컬'], ['rock', '록'], ['custom', '사용자'],
   ];
   return (
     <section className="panel equalizer-panel" aria-labelledby="equalizer-heading">
@@ -698,6 +700,8 @@ export function SettingsScreen({ state, song }) {
         {!reencode.running && outdated === 0 && <p className="theme-hint">모든 곡에 현재 설정이 적용되어 있습니다.</p>}
       </section>
 
+      <Appearance />
+      <StudioPanel />
       <EqualizerPanel value={state.equalizerPreset || 'flat'} />
 
       <StoragePanel storage={storage} scanning={Boolean(storage.scanning)} busy={Boolean(reencode.running)} />

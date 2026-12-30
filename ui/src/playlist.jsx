@@ -119,6 +119,18 @@ function LibraryView({ library, playback, savedPlaylist, lyricsCandidates, lyric
     });
   }, [songs, selecting]);
 
+  const [words,setWords] = useState(false);
+  const [hits,setHits] = useState(null);
+  useEffect(() => {
+    setHits(null);
+    if (!words || !term) return;
+    window.wordResults = data => {
+      const result = JSON.parse(data);
+      if (result.term === term) setHits(new Set(result.ids));
+    };
+    const timer = setTimeout(() => send('words',{term}),350);
+    return () => { clearTimeout(timer); window.wordResults = () => {}; };
+  },[term,words,songs.length]);
   if (editing) return <PlaylistEditor value={editing} setValue={setEditing} songs={songs} songMap={songMap}
     onCancel={() => setEditing(null)} />;
 
@@ -135,7 +147,7 @@ function LibraryView({ library, playback, savedPlaylist, lyricsCandidates, lyric
       .slice().sort((a, b) => b.playCount - a.playCount || b.lastPlayedAt - a.lastPlayedAt)
     : songs;
   const sortedTracks = sortSongs(scopedTracks, sort);
-  const visible = sortedTracks.filter((song) => matchesSong(song, term));
+  const visible = sortedTracks.filter(song => words && term ? hits?.has(song.id) : matchesSong(song, term));
   const scope = list ? `playlist:${list.id}` : activeDetail ? `${detail.type}:${detail.id}` : category;
   const smartTitle = activeDetail && detail.type === 'smart'
     ? (SMART_LISTS.find(([key]) => key === detail.id)?.[1] || detail.id) : '';
@@ -180,9 +192,11 @@ function LibraryView({ library, playback, savedPlaylist, lyricsCandidates, lyric
           aria-pressed={selecting} onClick={toggleSelecting}>{selecting ? '선택 완료' : '다중 선택'}</button>}
       </div>}
       {(songs.length > 0 || playlists.length > 0) && <label className="library-search">
-        <Search size={18} aria-hidden="true" /><input type="search" aria-label="재생목록 검색" placeholder="재생목록에서 검색"
+        <Search size={18} aria-hidden="true" /><input type="search" aria-label="재생목록 검색" placeholder={words ? "저장된 가사 검색" : "곡명 · 가수 · 초성 검색"}
           value={query} onChange={(event) => setQuery(event.target.value)} />
       </label>}
+      {!!songs.length && <button className={'effect-chip '+(words?'selected':'')} aria-pressed={words} onClick={()=>setWords(!words)}>
+        {words && term && !hits ? '가사 검색 중…' : '가사로 찾기'}</button>}
       {!activeDetail && songs.some((song) => !song.synced) && (
         <div className="bulk-lyrics">
           {bulkLyrics?.running ? <>
@@ -580,5 +594,8 @@ function LibraryEmpty({ text }) {
 }
 
 function matchesSong(song, term) { return includes(`${song.title} ${song.artist} ${song.album}`, term); }
-function includes(text, term) { return text.toLocaleLowerCase('ko').includes(term); }
+function includes(text, term) { const key = text.toLocaleLowerCase('ko').replace(/\s/g, '');
+  const q = term.replace(/\s/g, '');
+  return key.includes(q) || (/^[ㄱ-ㅎ]+$/.test(q) &&
+    key.replace(/[가-힣]/g, c => 'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ'[Math.floor((c.charCodeAt(0)-44032)/588)]).includes(q)); }
 function unknown(type) { return type === 'artist' ? '가수 미상' : '앨범 미상'; }

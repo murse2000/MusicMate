@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Download, Heart, ListMusic, ListPlus, Menu, MicVocal, Music2, Pause, Play, Plus, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Volume1, Volume2, X } from 'lucide-react';
 import { Cover, durationText, send } from './music-ui';
-import { CoverLyrics, Lyrics } from './lyrics';
+import {FullLyrics,Meter,useCoverGestures} from './listening';
+import { CoverLyrics } from './lyrics';
 import { parseLrc } from './lrc';
 
 export function Player({ library, playback, lyrics, navigate, lyricsOffset = 0 }) {
+  const [full,setFull]=useState(false);
+  const gestures=useCoverGestures(playback);
   const [panel, setPanel] = useState('');
   const [showTimed, setShowTimed] = useState(true);
   const [queueSave, setQueueSave] = useState(null);
@@ -35,23 +38,21 @@ export function Player({ library, playback, lyrics, navigate, lyricsOffset = 0 }
   const synced = song && lyrics.id === song.id ? lyrics.synced || '' : '';
   const timedLines = useMemo(() => parseLrc(synced), [synced]);
   const hasTimed = timedLines.some((line) => line.text);
-  const plainVisible = panel === 'lyrics' && Boolean(song) && !hasTimed;
   const timedVisible = Boolean(current && hasTimed && showTimed);
-  const lyricSong = current?.id || (panel === 'lyrics' ? song?.id : undefined);
+  const lyricSong = current?.id || (full ? song?.id : undefined);
 
   useEffect(() => {
     if (lyricSong) send('trackLyrics', { id: lyricSong });
   }, [lyricSong]);
 
   useEffect(() => {
-    if (!timedVisible) return;
+    if (!timedVisible && !full) return;
     send('lyricsVisible', { visible: true });
     return () => send('lyricsVisible', { visible: false });
-  }, [timedVisible]);
+  }, [timedVisible,full]);
 
   useEffect(() => {
-    if (panel === 'lyrics') window.scrollTo(0, 0);
-    else if (panel) section.current?.scrollIntoView({ block: 'nearest' });
+    if (panel) section.current?.scrollIntoView({ block: 'nearest' });
   }, [panel]);
 
   function toggle() {
@@ -127,25 +128,40 @@ export function Player({ library, playback, lyrics, navigate, lyricsOffset = 0 }
     }
   }
 
-  function toggleLyrics() {
-    if (current && hasTimed) {
-      setShowTimed(!showTimed);
-      setPanel('');
-    } else openPanel('lyrics');
-  }
+  function toggleLyrics() { setFull(true); }
 
+  const [visual,setVisual] = useState({});
+  const [color,setColor] = useState();
+  useEffect(() => {
+    setColor(undefined);
+    window.waveResult = data => setVisual(JSON.parse(data));
+    if (!song) return;
+    send('wave',{id:song.id});
+    const img = new Image();
+    img.onload = () => {
+      const ctx = document.createElement('canvas').getContext('2d');
+      ctx.drawImage(img,0,0,1,1);
+      const rgb = Array.from(ctx.getImageData(0,0,1,1).data.slice(0,3));
+      setColor('rgb('+rgb.map(v=>Math.round(120+135*v/Math.max(...rgb,1))).join(',')+')');
+    };
+    if(localStorage.albumTheme!=='off') img.src='/song-art/'+song.id+'.jpg?v='+(song.artRev||0);
+    return () => { img.onload=null; window.waveResult=()=>{}; };
+  },[song?.id,song?.artRev]);
   return (
-    <section className="player-screen" aria-label="음원 플레이어">
+    <section style={{"--album":color}} className="player-screen" aria-label="음원 플레이어">
       <div className="player-ambience" aria-hidden="true">
         {song && <Cover key={song.id} song={song} className="ambient-cover" />}
       </div>
       <div className="player-layout">
-        <div className={`player-visual ${plainVisible ? 'player-visual-lyrics' : ''}`}>
+        <div {...gestures} data-deck={localStorage.deck||"cover"} data-swipes={!!gestures.onPointerDown} data-playing={playing} className="player-visual">
           <Cover key={song?.id || 'empty'} song={song} eager className="player-cover" />
+          {localStorage.deck==='tape' && <div className="tape18" aria-hidden="true"><i/><i/></div>}
+          {hasTimed && <button className="toggle18" aria-pressed={showTimed} onClick={()=>setShowTimed(!showTimed)}>가사 {showTimed?'숨기기':'보기'}</button>}
           <div className="player-shade" aria-hidden="true" />
-          {plainVisible && <Lyrics key={song.id} song={song} lyrics={lyrics} />}
           {timedVisible && <CoverLyrics lines={timedLines} position={Math.max(0, (playback.position || 0) + lyricsOffset)} />}
         </div>
+        {full && song && <FullLyrics song={song} lyrics={lyrics} lines={timedLines} position={position} playing={playing}
+          offset={lyricsOffset} seekable={!!current && playback.seekable} close={()=>setFull(false)}/>}
         <div className="player-details">
           {song ? (
             <div className="song-heading">
@@ -165,7 +181,12 @@ export function Player({ library, playback, lyrics, navigate, lyricsOffset = 0 }
             </div>
           )}
 
+          {localStorage.meter==='on' && <Meter playing={playing}/>}
           <div className="player-timeline">
+            {visual.id===song?.id && visual.peaks && <svg aria-hidden="true" viewBox="0 0 384 40" preserveAspectRatio="none" style={{display:'block',width:'100%',height:32}}>
+              {visual.peaks.map((v,i)=><rect key={i} x={4*i} width="3" rx="1.5" y={19-v} height={2*v+2}
+                fill={i*duration < position*96 ? 'var(--album,#ff93ba)' : '#ffffff52'}/>)}
+            </svg>}
             <PlayerSlider label="재생 위치" value={position} max={duration || 1} step={100}
               disabled={!current || !playback.seekable || !duration} format={(value) => durationText(Math.floor(value / 1000))}
               onCommit={(position) => send('seek', { position })} />
@@ -192,8 +213,8 @@ export function Player({ library, playback, lyrics, navigate, lyricsOffset = 0 }
           </div>
 
           <div className="player-actions">
-            <button type="button" aria-pressed={plainVisible || timedVisible} onClick={toggleLyrics} disabled={!song}>
-              <MicVocal size={18} aria-hidden="true" /> 가사
+            <button type="button" aria-expanded={full} onClick={toggleLyrics} disabled={!song}>
+              <MicVocal size={18} aria-hidden="true" /> 전체 가사
             </button>
             <button type="button" aria-expanded={panel === 'queue'} onClick={() => openPanel('queue')} disabled={!queue.length}>
               <ListMusic size={19} aria-hidden="true" /> 대기열

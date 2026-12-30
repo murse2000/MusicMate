@@ -142,7 +142,7 @@ final class CloudBackup {
         return Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP) + ":" + Base64.encodeToString(encrypted, Base64.NO_WRAP);
     }
 
-    private static String loadPassword(Context context) {
+    static String loadPassword(Context context) {
         String stored = context.getSharedPreferences("music", Context.MODE_PRIVATE).getString("webdavPass", "");
         if (stored == null || stored.isEmpty()) return "";
         try {

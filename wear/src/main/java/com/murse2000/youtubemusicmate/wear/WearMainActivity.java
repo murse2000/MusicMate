@@ -88,6 +88,61 @@ public final class WearMainActivity extends Activity implements DataClient.OnDat
     private Button savedButton;
     private Button shuffleButton;
     private Button repeatButton;
+    private LinearLayout offline;
+
+    private void localCommand(String action,String id) {
+        startForegroundService(new Intent(this,OfflinePlayer.class).setAction(action).putExtra("id",id));
+    }
+
+    private void localSongs() {
+        offline.removeAllViews();
+        var order=getSharedPreferences("offline_order",0);
+        var names=new java.util.TreeMap<>(getSharedPreferences("offline_names",0).getAll());
+        String selected=order.getString("selection","latest");
+        Button all=pill(("latest".equals(selected)?"✓ ":"")+"워치 전체 곡",11f,v->{
+            order.edit().remove("selection").apply();
+            localSongs();
+        });
+        all.setMinHeight(dp(40));
+        offline.addView(all,fillWidth(2));
+        for(String scope:names.keySet()) {
+            String key="list:"+scope;
+            Button list=pill((key.equals(selected)?"✓ ":"")+"♫ "+names.get(scope),11f,v->{
+                order.edit().putString("selection",key).apply();
+                localSongs();
+            });
+            list.setMinHeight(dp(40));
+            list.setOnLongClickListener(v->{
+                new android.app.AlertDialog.Builder(this).setMessage("워치에서 목록만 삭제할까요?")
+                    .setPositiveButton("삭제",(dialog,which)->{
+                        var edit=order.edit().remove(key);
+                        if(key.equals(selected)) edit.remove("selection");
+                        edit.apply();
+                        getSharedPreferences("offline_names",0).edit().remove(scope).apply();
+                        localSongs();
+                    }).setNegativeButton("취소",null).show();
+                return true;
+            });
+            offline.addView(list,fillWidth(2));
+        }
+        var prefs=getSharedPreferences("offline",0);
+        for(String key:OfflinePlayer.ordered(this)) {
+            Button track=pill(prefs.getString(key,"MP3"),10f,v->localCommand("play",key));
+            track.setOnLongClickListener(v->{
+                new android.app.AlertDialog.Builder(this).setMessage("워치에서 삭제할까요?")
+                    .setPositiveButton("삭제",(dialog,which)->{
+                        if(new java.io.File(getFilesDir(),key+".mp3").delete()) {
+                            prefs.edit().remove(key).apply();
+                            localSongs();
+                        }
+                    }).setNegativeButton("취소",null).show();
+                return true;
+            });
+            track.setMinHeight(dp(40));
+            offline.addView(track,fillWidth(2));
+        }
+    }
+
     private LinearLayout playlistsContainer;
     private LinearLayout upcomingContainer;
     private LinearLayout searchResults;
@@ -136,6 +191,7 @@ public final class WearMainActivity extends Activity implements DataClient.OnDat
     @Override
     protected void onResume() {
         super.onResume();
+        localSongs();
         resumed = true;
         if (!wearReady()) {
             titleView.setText("워치 연결 준비 안 됨");
@@ -541,6 +597,18 @@ public final class WearMainActivity extends Activity implements DataClient.OnDat
         actionRow.addView(savedButton);
         content.addView(actionRow);
 
+        content.addView(smallLabel("워치 단독 재생",true));
+        LinearLayout rowLocal=makeRow();
+        addQuick(rowLocal,"▶Ⅱ",v->localCommand("toggle",null));
+        addQuick(rowLocal,"다음",v->localCommand("next",null));
+        addQuick(rowLocal,"정지",v->stopService(new Intent(this,OfflinePlayer.class)));
+        content.addView(rowLocal);
+        Button reloadOffline=pill("저장한 곡 새로고침",10f,v->localSongs());
+        reloadOffline.setMinHeight(dp(40));
+        content.addView(reloadOffline,fillWidth(3));
+        offline=new LinearLayout(this);
+        offline.setOrientation(LinearLayout.VERTICAL);
+        content.addView(offline,fillWidth(0));
         content.addView(smallLabel("음량", true));
         LinearLayout volumeRow = makeRow();
         Button volumeDown = pill("−", 13f, v -> sendSimple("volume_down"));

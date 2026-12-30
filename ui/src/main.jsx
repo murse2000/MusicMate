@@ -8,7 +8,10 @@ import { Player } from './player';
 import { SettingsScreen } from './settings';
 import { send } from './music-ui';
 import recordArt from './record.png';
+import {Mini,applyNight} from './listening';
+applyNight();
 import './style.css';
+import './listening.css';
 
 const tabs = [
   { value: 'home', label: '홈', icon: <House aria-hidden="true" /> },
@@ -77,7 +80,7 @@ function App() {
     window.renderImportPreview = (payload) => setImportPreview(JSON.parse(payload));
     window.playlistSaved = (id) => setSavedPlaylist({ id });
     window.showMusicMateTab = (next) => { if (tabs.some((tab) => tab.value === next)) setTab(next); };
-    window.MusicMateExit = { show: () => { setExitShow(true); return true; } };
+    window.MusicMateExit = { show: () => { if(window.closeLyrics){window.closeLyrics();return true;} setExitShow(true); return true; } };
     send('ready');
     return () => {
       delete window.renderMusicMate;
@@ -243,6 +246,7 @@ function App() {
           </div>
         </div>
       )}
+      {tab!=='home' && <Mini library={library} playback={playback} home={()=>setTab('home')}/>}
       <nav className="bottom-navigation" aria-label="하단 메뉴">
         <GlassTabs aria-label="화면 선택" size="lg" options={tabs} value={tab} onValueChange={setTab}
           className="app-tabs" highlightClassName="bg-[#714453]" />

@@ -935,6 +935,13 @@ final class AudioLibrary {
         return result;
     }
 
+    String acceptTransfer(Uri uri,String title) throws java.io.IOException {
+        Song song=scan(uri,title,true,System.currentTimeMillis());
+        if(song==null) throw new java.io.IOException("MP3 읽기 실패");
+        merge(java.util.Collections.singletonList(song),true);
+        return song.id();
+    }
+
     void importDocuments(List<Uri> uris, Consumer<Integer> done) {
         scanner.execute(() -> {
             List<Song> imported = new ArrayList<>();
