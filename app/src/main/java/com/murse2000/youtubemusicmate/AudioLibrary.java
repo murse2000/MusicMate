@@ -67,7 +67,7 @@ final class AudioLibrary {
         }
     }
 
-    record PlayEvent(String songId, long at, long durationMs) { }
+    record PlayEvent(String songId, long at, long durationMs, boolean counted, boolean skipped) { }
 
     private static final int MAX_PLAY_LOG = 5000;
     private static final long PLAY_LOG_RETENTION_MS = 400L * 24 * 60 * 60 * 1000;
@@ -84,13 +84,15 @@ final class AudioLibrary {
     private final Set<Runnable> listeners = new CopyOnWriteArraySet<>();
     private final Set<Runnable> statsListeners = new CopyOnWriteArraySet<>();
     private final Handler main = new Handler(Looper.getMainLooper());
-    final KoreaChart chart;
+    final MixWeather weather;
+    final MusicCharts chart;
     final VoiceTags voiceTags;
     private final ExecutorService scanner = Executors.newSingleThreadExecutor();
 
     private AudioLibrary(Context context) {
         this.context = context;
-        chart = new KoreaChart(context);
+        weather = new MixWeather(context);
+        chart = new MusicCharts(context);
         voiceTags = new VoiceTags(context);
         preferences = context.getSharedPreferences("audio_library", Context.MODE_PRIVATE);
         removed = new HashSet<>(preferences.getStringSet("removed", Collections.emptySet()));
@@ -140,7 +142,7 @@ final class AudioLibrary {
                 if (row == null || row.length() < 2) continue;
                 String songId = row.optString(0, "");
                 long at = row.optLong(1, 0);
-                if (!songId.isEmpty() && at > 0) playLog.add(new PlayEvent(songId, at, row.optLong(2, 0)));
+                if (!songId.isEmpty() && at > 0) playLog.add(new PlayEvent(idRemap.getOrDefault(songId, songId), at, row.optLong(2, 0), row.optBoolean(3, true), row.optBoolean(4)));
             }
         } catch (JSONException e) {
             Log.w("AudioLibrary", "Could not read the play log", e);
@@ -222,26 +224,43 @@ final class AudioLibrary {
         if (changed) persist();
     }
 
-    synchronized void recordPlay(String id) {
+    synchronized List<PlayEvent> history() { return new ArrayList<>(playLog); }
+
+    synchronized Song previous(String current) {
+        for (int i = playLog.size() - 1; i >= 0; i--) {
+            Song song = songs.get(playLog.get(i).songId());
+            if (song != null && !song.id().equals(current)) return song;
+        }
+        for (Song song : recentlyPlayed()) if (!song.id().equals(current)) return song;
+        return null;
+    }
+
+    synchronized void recordListen(PlayEvent entry, boolean increment) {
+        String id = entry.songId();
         Song old = songs.get(id);
         if (old == null) return;
         long now = System.currentTimeMillis();
-        songs.put(id, new Song(id, old.uri(), old.title(), old.artist(), old.album(), old.duration(),
-                old.addedAt(), old.lyrics(), old.synced(), old.playCount() + 1, now));
-        // 재생 통계 변경은 목록 구조 변경이 아니므로 구조 리스너(전체 목록 재전송/폴더 갱신)를
-        // 깨우지 않고 통계 전용 리스너에만 알린다.
-        persist(false);
-        BackupManager.schedule(context);
-        playLog.add(new PlayEvent(id, now, old.duration()));
+        if (increment) {
+            songs.put(id, new Song(id, old.uri(), old.title(), old.artist(), old.album(), old.duration(),
+                    old.addedAt(), old.lyrics(), old.synced(), old.playCount() + 1, now));
+            persist(false);
+            BackupManager.schedule(context);
+        }
+        if (!playLog.isEmpty()) {
+            PlayEvent last = playLog.get(playLog.size() - 1);
+            if (last.songId().equals(id) && last.at() == entry.at()) playLog.remove(playLog.size() - 1);
+        }
+        playLog.add(entry);
         long cutoff = now - PLAY_LOG_RETENTION_MS;
         while (!playLog.isEmpty() && (playLog.get(0).at() < cutoff || playLog.size() > MAX_PLAY_LOG)) {
             playLog.remove(0);
         }
         JSONArray log = new JSONArray();
         for (PlayEvent event : playLog) {
-            log.put(new JSONArray().put(event.songId()).put(event.at()).put(event.durationMs()));
+            log.put(new JSONArray().put(event.songId()).put(event.at()).put(event.durationMs()).put(event.counted()).put(event.skipped()));
         }
         preferences.edit().putString("play_log", log.toString()).apply();
+        if (!increment && !entry.skipped()) return;
         main.post(() -> {
             for (Runnable listener : statsListeners) listener.run();
         });
@@ -256,36 +275,39 @@ final class AudioLibrary {
         Set<String> yearMonths = new HashSet<>();
         Map<String, SongCount> yearSongs = new HashMap<>();
         Map<String, ArtistCount> yearArtists = new HashMap<>();
+        int qualified = 0;
         for (PlayEvent event : playLog) {
+            int count = event.counted() ? 1 : 0;
+            qualified += count;
             YearMonth yearMonth = YearMonth.from(Instant.ofEpochMilli(event.at()).atZone(ZoneId.systemDefault()));
             String key = yearMonth.toString();
             MonthBucket bucket = months.computeIfAbsent(key, MonthBucket::new);
             long duration = Math.max(0, event.durationMs());
-            bucket.plays++;
+            bucket.plays += count;
             bucket.totalMs += duration;
             boolean inYear = yearMonth.getYear() == currentYear;
             if (inYear) {
-                yearPlays++;
+                yearPlays += count;
                 yearMs += duration;
                 yearMonths.add(key);
             }
             Song song = songs.get(event.songId());
-            if (song == null) continue;
+            if (song == null || !event.counted()) continue;
             SongCount songCount = bucket.songs.computeIfAbsent(song.id(),
                     id -> new SongCount(song.title(), song.artist()));
-            songCount.plays++;
+            songCount.plays += count;
             songCount.totalMs += duration;
             String artistName = song.artist().trim().isEmpty() ? "가수 미상" : song.artist().trim();
             ArtistCount artistCount = bucket.artists.computeIfAbsent(artistName, ArtistCount::new);
-            artistCount.plays++;
+            artistCount.plays += count;
             artistCount.totalMs += duration;
             if (inYear) {
                 SongCount yearSong = yearSongs.computeIfAbsent(song.id(),
                         id -> new SongCount(song.title(), song.artist()));
-                yearSong.plays++;
+                yearSong.plays += count;
                 yearSong.totalMs += duration;
                 ArtistCount yearArtist = yearArtists.computeIfAbsent(artistName, ArtistCount::new);
-                yearArtist.plays++;
+                yearArtist.plays += count;
                 yearArtist.totalMs += duration;
             }
         }
@@ -337,7 +359,7 @@ final class AudioLibrary {
         JSONObject yearJson = new JSONObject().put("year", currentYear).put("plays", yearPlays)
                 .put("totalMs", yearMs).put("months", yearMonths.size())
                 .put("topSongs", yearSongJson).put("topArtists", yearArtistJson);
-        return new JSONObject().put("months", reportMonths).put("events", playLog.size()).put("year", yearJson);
+        return new JSONObject().put("months", reportMonths).put("events", qualified).put("year", yearJson);
     }
 
     private static final class MonthBucket {
@@ -384,7 +406,17 @@ final class AudioLibrary {
     Song find(Uri uri) { return find(id(uri)); }
 
     synchronized List<Playlist> playlists() { return new ArrayList<>(playlists.values()); }
-    synchronized Playlist playlist(String id) { return playlists.get(id); }
+    synchronized List<Playlist> browsePlaylists() {
+        var all = chart.automatic(this);
+        all.addAll(playlists.values());
+        return all;
+    }
+    synchronized Playlist playlist(String id) {
+        if (id.startsWith("chart-")) {
+            for (Playlist list : chart.automatic(this)) if (id.equals(list.id())) return list;
+        }
+        return playlists.get(id);
+    }
 
     synchronized List<Song> favorites() { return resolve(new ArrayList<>(favorites)); }
     synchronized boolean isFavorite(String id) { return favorites.contains(id); }
@@ -396,7 +428,7 @@ final class AudioLibrary {
     }
 
     synchronized List<Song> playlistSongs(String id) {
-        Playlist playlist = playlists.get(id);
+        Playlist playlist = playlist(id);
         return playlist == null ? Collections.emptyList() : resolve(playlist.tracks());
     }
 
@@ -436,7 +468,9 @@ final class AudioLibrary {
                 row.put("artRev", song.uri().toString().hashCode());
                 tracks.put(row);
             }
-            return new JSONObject().put("songs", tracks).put("playlists", playlistJson())
+            JSONArray automatic = new JSONArray();
+            for (Playlist list : chart.automatic(this)) automatic.put(list.toJson());
+            return new JSONObject().put("songs", tracks).put("playlists", playlistJson()).put("automatic", automatic)
                     .put("favorites", new JSONArray(favorites));
         } catch (JSONException e) {
             throw new IllegalStateException(e);
@@ -600,11 +634,29 @@ final class AudioLibrary {
             songRows.put(row);
         }
         return new JSONObject()
-                .put("version", 1)
+                .put("version", 2)
+                .put("artistAliases", VoiceSettings.prefs(context).getString("aliases", ""))
+                .put("voiceTags", voiceTags.backup())
+                .put("chartLibrary", chart.backup())
                 .put("exportedAt", System.currentTimeMillis())
                 .put("songs", songRows)
                 .put("playlists", playlistJson())
                 .put("favorites", new JSONArray(favorites));
+    }
+
+    private boolean restoreAliases(String text) {
+        if (text.trim().isEmpty() || text.length() > 3000) return false;
+        var prefs = VoiceSettings.prefs(context);
+        String current = prefs.getString("aliases", "");
+        Set<String> rows = new LinkedHashSet<>();
+        for (String line : (current + "\n" + text).split("\n"))
+            if (!line.trim().isEmpty()) rows.add(line.trim());
+        String merged = String.join("\n", rows);
+        if (merged.equals(current)) return false;
+        try { VoiceSettings.validate(merged); }
+        catch (IllegalArgumentException invalid) { return false; }
+        prefs.edit().putString("aliases", merged).apply();
+        return true;
     }
 
     synchronized int[] importBackup(JSONObject root) {
@@ -695,6 +747,11 @@ final class AudioLibrary {
                 if (songs.containsKey(mappedId) && favorites.add(mappedId)) favoritesAdded++;
             }
         }
+        if (root.optInt("version") >= 2) {
+            mergedAny |= restoreAliases(root.optString("artistAliases"));
+            mergedAny |= voiceTags.restore(root.optJSONObject("voiceTags"), idMap) > 0;
+            mergedAny |= chart.restore(root.optJSONObject("chartLibrary"), idMap);
+        }
         if (addedSongs > 0 || playlistCount > 0 || favoritesAdded > 0 || mergedAny) persist();
         return new int[] { addedSongs, playlistCount, favoritesAdded };
     }
@@ -784,6 +841,9 @@ final class AudioLibrary {
             return new JSONObject().put("newSongs", newSongs).put("existingSongs", existingSongs)
                     .put("updatedSongs", updatedSongs).put("newPlaylists", newPlaylists)
                     .put("updatedPlaylists", updatedPlaylists).put("favoritesAdded", favoritesAdded)
+                    .put("chartEntries", root.optJSONObject("chartLibrary") == null ? 0 : root.optJSONObject("chartLibrary").length())
+                    .put("voiceTags", root.optJSONObject("voiceTags") == null ? 0 : root.optJSONObject("voiceTags").length())
+                    .put("artistAliases", !root.optString("artistAliases").trim().isEmpty())
                     .put("totalSongs", totalSongs).put("totalPlaylists", totalPlaylists)
                     .put("exportedAt", root.optLong("exportedAt", 0));
         } catch (JSONException e) {
@@ -1018,6 +1078,7 @@ final class AudioLibrary {
             throw new IllegalStateException(e);
         }
         if (!notifyListeners) return;
+        chart.invalidate();
         voiceTags.refresh(this, scanner);
         BackupManager.schedule(context);
         main.post(() -> {

@@ -1,0 +1,30 @@
+.panel.personal-mix { margin-bottom: 15px; padding: 0 13px; border-radius: 19px;
+  background: radial-gradient(ellipse at 0 0, #83589046, transparent 72%), #ffffff09; }
+.personal-mix button, .mix-weather, .mix-weather label, .mix-head { display: flex; align-items: center; gap: 7px; }
+.personal-mix button { justify-content: center; min-height: 38px; }
+.personal-mix button.mix-open { width: 100%; min-height: 52px; }
+.mix-open b { text-align: left; flex: 1; font-size: 14px; }
+.mix-open svg:first-child, .mix-tracks [aria-current=true] { color: var(--pink); }
+.mix-open small { font-size: 11px; color: var(--muted); }
+.mix-open[aria-expanded=true] svg:last-child { transform: rotate(180deg); }
+.mix-body { padding-bottom: 10px; }
+.mix-chips { display: flex; gap: 5px; margin-bottom: 6px; }
+.mix-chips button, .mix-weather select, .mix-weather button { flex: 1; background: #ffffff0b;
+  border: 1px solid var(--stroke); border-radius: 12px; color: var(--muted); font-size: 12px; font-weight: 650; }
+.mix-chips button[aria-pressed=true] { background: #ff9cba25; border-color: #ff9cba88; color: #ffb9cc; }
+.mix-head { margin: 13px 0 6px; font-size: 14px; justify-content: space-between; }
+.mix-head button { flex: none; color: #341928; font-size: 12px; font-weight: 750; background: #ffb0c6; border-radius: 99px; padding: 0 12px; }
+.mix-body p { color: var(--muted); font-size: 12px; line-height: 1.5; margin: 5px 0; }
+.mix-weather { flex-wrap: wrap; font-size: 13px; margin: 12px 0; }
+.mix-weather label { flex: 1; }
+.mix-weather select { min-width: 90px; height: 40px; padding: 0 8px; color: white; }
+.mix-weather option { color: #1e1025; }
+.mix-weather button { flex: none; padding: 0 12px; }
+.mix-weather p { width: 100%; margin: 0; }
+.mix-tracks { max-height: 345px; overflow-y: auto; }
+.mix-tracks button { width: 100%; min-height: 58px; text-align: left; border-top: 1px solid var(--stroke); gap: 10px; }
+.mix-tracks span { flex: 1; min-width: 0; }
+.mix-tracks b, .mix-tracks small { font-size: 13px; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mix-tracks small { font-size: 11px; color: var(--muted); }
+.mix-tracks button > small { width: 15px; text-align: center; }
+.mix-tracks .cover-art { flex: none; width: 38px; height: 38px; border-radius: 9px; }

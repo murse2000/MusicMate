@@ -42,11 +42,13 @@ const QUALITIES = [
 
 function formatListen(ms) {
   if (!ms || ms <= 0) return '0분';
-  const minutes = Math.round(ms / 60000);
-  if (minutes < 1) return '1분 미만';
+  const minutes = Math.floor(ms / 60000);
+  if (ms < 1000) return '1초 미만';
+  const seconds = Math.floor(ms / 1000) % 60;
+  if (!minutes) return seconds + '초';
   const hours = Math.floor(minutes / 60);
   const rest = minutes % 60;
-  return hours > 0 ? `${hours}시간 ${rest}분` : `${rest}분`;
+  return hours > 0 ? `${hours}시간 ${rest}분` : `${rest}분 ${seconds}초`;
 }
 
 function CarPreview({ state, theme, song }) {
@@ -139,6 +141,7 @@ function ReportPanel({ report }) {
   return (
     <section className="panel report-panel" aria-labelledby="report-heading">
       <h2 id="report-heading" className="section-label">청취 리포트</h2>
+      <p className="theme-hint">실제로 재생한 시간을 합산합니다. 30초 또는 곡 길이의 절반 중 먼저 도달한 시점에 1회로 셉니다.</p>
       {months.length === 0 ? (
         <p className="theme-hint">아직 기록이 없습니다. 음악을 재생하면 월별 재생 시간과 최다 곡·가수가 여기에 쌓입니다.</p>
       ) : (

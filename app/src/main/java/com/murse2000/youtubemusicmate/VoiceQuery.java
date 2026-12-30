@@ -22,7 +22,8 @@ import java.util.regex.Pattern;
 final class VoiceQuery {
     private static final String DEFAULTS = "아이유=IU\n방탄소년단=BTS,비티에스,비티에쓰\n"
             + "블랙핑크=Blackpink\n뉴진스=NewJeans\n아이브=IVE\n악동뮤지션=AKMU,악뮤\n"
-            + "소녀시대=Girls Generation,SNSD\n빅뱅=BigBang\n트와이스=Twice\n에스파=aespa\n볼빨간사춘기=볼사,BOL4";
+            + "소녀시대=Girls Generation,SNSD\n빅뱅=BigBang\n트와이스=Twice\n에스파=aespa\n볼빨간사춘기=볼사,BOL4\n아일릿=ILLIT\n정국=Jung Kook\n임영웅=Lim Young Woong\n"
+            + "르세라핌=LE SSERAFIM\n데이식스=DAY6\n라이즈=RIIZE\n세븐틴=SEVENTEEN\n태연=Taeyeon\n지드래곤=G-Dragon,GD";
     private static final Pattern APP = Pattern.compile("^(?:유튜브|youtube)?(?:뮤직메이트|musicmate)(?:앱)?(?:에서|으로|로|한테|에게)?");
     private static final Pattern ERA = Pattern.compile("((?:19|20)?[0-9]{2})년(대)?(?:에나온|에발매된|의)?");
     private static final Pattern FILLER = Pattern.compile(
@@ -89,8 +90,18 @@ final class VoiceQuery {
         }
     }
 
-    private String artist(String value) {
-        String key = normalize(value);
+    private static final Pattern BILINGUAL = Pattern.compile("^([^()]+)\\(([^()]+)\\)\\s*$");
+    private static final Pattern TOPIC = Pattern.compile("(?iu)\\s*[-–]\\s*(?:topic|주제)$");
+
+    String artist(String value) {
+        String clean = TOPIC.matcher(value).replaceFirst("");
+        var names = BILINGUAL.matcher(clean);
+        if (names.matches()) {
+            String first = normalize(names.group(1)), second = normalize(names.group(2));
+            String canonical = aliases.getOrDefault(first, first);
+            if (canonical.equals(aliases.getOrDefault(second, second))) return canonical;
+        }
+        String key = normalize(clean);
         return aliases.getOrDefault(key, key);
     }
 
@@ -153,10 +164,11 @@ final class VoiceQuery {
         if (songs.size() > 1) songs.removeIf(s -> s.id().equals(currentId));
         long recent = System.currentTimeMillis() - 24 * 60 * 60 * 1000L;
         Map<String, Integer> scores = new HashMap<>();
+        var habits = new PersonalMix(library);
         for (Song song : songs) {
             int score = Math.min(20, affinity.getOrDefault(artist(song.artist()), 0))
                     + (library.isFavorite(song.id()) ? 15 : 0) + Math.min(10, song.playCount())
-                    - (song.lastPlayedAt() > recent ? 40 : 0);
+                    - (song.lastPlayedAt() > recent ? 40 : 0) - habits.penalty(song.id());
             scores.put(song.id(), score);
         }
         songs.sort(Comparator.comparingInt((Song s) -> scores.get(s.id())).reversed());
@@ -167,11 +179,22 @@ final class VoiceQuery {
     PlaybackPlan interpret(String text, boolean shuffle) {
         String current = PlaybackService.currentSongId();
         String key = text.replaceFirst("(?:만)?(?:연속으로|연달아|쭉|계속)$", "");
+        String mixKey = PersonalMix.voiceKey(key);
+        if (!mixKey.isEmpty()) {
+            var mix = new PersonalMix(library);
+            return new PlaybackPlan(mix.songs(mixKey), shuffle, mix.label(mixKey));
+        }
         if (EARLIER.matcher(key).matches()) {
-            for (Song song : library.recentlyPlayed()) {
-                if (!song.id().equals(current)) return new PlaybackPlan(Collections.singletonList(song), shuffle, "직전에 들은 곡");
-            }
+            Song previous = library.previous(current);
+            if (previous != null) return new PlaybackPlan(Collections.singletonList(previous), shuffle, "직전에 들은 곡");
             return new PlaybackPlan(Collections.emptyList(), shuffle, "이전 재생 기록이 없습니다");
+        }
+        if (key.matches("(?:현재|지금|이)(?:나오는|듣는)?(?:가수|아티스트)(?:의)?(?:노래|음악|곡)?(?:전부|모두|다|전곡)(?:노래|음악|곡)?")) {
+            Song playing = library.find(current);
+            List<Song> songs = new ArrayList<>();
+            if (playing != null) for (Song song : library.snapshot())
+                if (sameArtist(song, playing.artist())) songs.add(song);
+            return new PlaybackPlan(songs, shuffle, "현재 가수 전곡");
         }
         if (OTHER.matcher(key).matches()) return related(library.find(current), false, shuffle);
         if (SIMILAR.matcher(key).matches()) return related(library.find(current), true, shuffle);

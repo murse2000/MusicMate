@@ -205,10 +205,10 @@ function App() {
         </header>
         {tab === 'home' && <Player library={library} playback={playback} lyrics={lyrics} navigate={setTab}
           lyricsOffset={download.state.lyricsOffsetMs || 0} />}
-        <div hidden={tab !== 'playlist'}><Library library={library} playback={playback} savedPlaylist={savedPlaylist}
+        <div hidden={tab !== 'playlist'}><Library active={tab === 'playlist'} library={library} playback={playback} savedPlaylist={savedPlaylist}
           lyricsCandidates={download.state.lyricsCandidates} lyricsSearching={download.state.lyricsSearching}
           bulkLyrics={download.state.bulkLyrics} /></div>
-        {tab === 'chart' && <KoreaChart currentId={playback.id}/>}
+        {tab === 'chart' && <KoreaChart currentId={playback.id} songs={library.songs}/>}
         <MemoDownloadScreen download={download} active={tab === 'download'} />
         {tab === 'settings' && <MemoSettingsScreen state={download.state}
           song={library.songs.find(song => song.id === (playback.id || playback.lastId)) || library.songs[0]} />}
@@ -224,6 +224,9 @@ function App() {
               <li><span>새로 추가할 곡</span><strong>{importPreview.newSongs}곡</strong></li>
               <li><span>통계만 갱신할 곡</span><strong>{importPreview.updatedSongs}곡</strong></li>
               <li><span>이미 있는 곡</span><strong>{importPreview.existingSongs}곡</strong></li>
+              {importPreview.chartEntries > 0 && <li><span>차트 연결·관심곡</span><strong>{importPreview.chartEntries}건</strong></li>}
+              {importPreview.voiceTags > 0 && <li><span>백업에 포함된 곡별 검색 정보</span><strong>{importPreview.voiceTags}곡</strong></li>}
+              {importPreview.artistAliases && <li><span>가수 별칭 사전</span><strong>병합</strong></li>}
               <li><span>새 플레이리스트</span><strong>{importPreview.newPlaylists}개</strong></li>
               <li><span>갱신할 플레이리스트</span><strong>{importPreview.updatedPlaylists}개</strong></li>
               <li><span>즐겨찾기 추가</span><strong>{importPreview.favoritesAdded}곡</strong></li>

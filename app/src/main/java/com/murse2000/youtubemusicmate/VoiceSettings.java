@@ -66,7 +66,7 @@ final class VoiceSettings {
         } catch (JSONException ignored) {}
     }
 
-    private static void validate(String text) {
+    static void validate(String text) {
         if (text.length() > 3000) throw new IllegalArgumentException("별칭 사전은 3,000자까지 저장할 수 있습니다.");
         int line = 0;
         for (String row : text.split("\n")) {
@@ -98,11 +98,14 @@ final class VoiceSettings {
                     String text = data.optString("aliases").trim();
                     validate(text);
                     prefs.edit().putString("aliases", text).apply();
+                    library.chart.invalidate();
+                    BackupManager.schedule(app.getApplicationContext());
                     result.put("message", "가수 별칭을 저장했습니다.");
                 }
                 case "tags" -> {
                     if (library.find(id) == null) throw new IllegalArgumentException("보관함에서 곡을 찾을 수 없습니다.");
                     library.voiceTags.set(id, data);
+                    BackupManager.schedule(app.getApplicationContext());
                     result.put("message", "검색 정보를 저장했습니다.");
                 }
                 case "preview", "play" -> {
@@ -117,8 +120,11 @@ final class VoiceSettings {
                     }
                     result.put("preview", new JSONObject().put("query", query).put("count", plan.songs().size())
                             .put("reason", plan.reason()).put("shuffle", plan.shuffle()).put("resume", plan.resume())
-                            .put("items", items));
-                    if (action.equals("play") && (plan.resume() || !plan.songs().isEmpty())) {
+                            .put("control", plan.control()).put("items", items));
+                    if (action.equals("play") && plan.control()) {
+                        if (!PlaybackService.testControl(query, plan)) throw new IllegalArgumentException("재생 상태를 확인하세요.");
+                        result.put("message", plan.reason() + " 완료");
+                    } else if (action.equals("play") && (plan.resume() || !plan.songs().isEmpty())) {
                         if (!playback.playSearch(query)) throw new IllegalArgumentException("재생 서비스에 연결되지 않았습니다.");
                         result.put("message", "재생을 요청했습니다.");
                     }

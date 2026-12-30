@@ -44,7 +44,15 @@ final class CarSearch {
 
     private final AudioLibrary library;
 
-    record PlaybackPlan(List<AudioLibrary.Song> songs, boolean shuffle, String reason, boolean resume, boolean ranked) {
+    enum Action { PLAY, FAVORITE, TIMER, NEXT }
+
+    record PlaybackPlan(List<AudioLibrary.Song> songs, boolean shuffle, String reason, boolean resume,
+                        boolean ranked, Action action, int minutes) {
+        PlaybackPlan(List<AudioLibrary.Song> songs, boolean shuffle, String reason, boolean resume, boolean ranked) {
+            this(songs, shuffle, reason, resume, ranked, Action.PLAY, 0);
+        }
+        boolean control() { return action != Action.PLAY; }
+
         PlaybackPlan(List<AudioLibrary.Song> songs, boolean shuffle, String reason) {
             this(songs, shuffle, reason, false, false);
         }
@@ -65,11 +73,65 @@ final class CarSearch {
             + "(?:의|에서|중에|순서대로|순위대로|노래|음악|곡|들|만|을|를)*"
             + "|(?:요즘|오늘|한국|국내|애플뮤직|지금|현재|최신)(?:인기곡|인기있는(?:노래|음악|곡)|인기노래|차트)(?:들|만|을|를|순위대로)?");
 
-    static boolean chartRequest(String query, Bundle extras) {
-        String key = VoiceQuery.clean(normalize(query));
-        return CHART.matcher(spokenTarget(stripShuffle(key))).matches()
-                || CHART.matcher(normalize(extra(extras, MediaStore.EXTRA_MEDIA_PLAYLIST))).matches()
-                || CHART.matcher(normalize(extra(extras, MediaStore.EXTRA_MEDIA_TITLE))).matches();
+    record ChartRequest(KoreaChart.Region region, int limit, boolean fresh) {}
+    private static final Pattern RANK = Pattern.compile("(?:인기곡|인기차트|인기순위|차트|인기노래|상위|톱|탑|top)(?:상위)?([1-9][0-9]?|100|십|이십|삼십|사십|오십|육십|칠십|팔십|구십|백)(?:위|곡)?(?:까지)?(?:만|를|을)?");
+    private static final Pattern FRESH = Pattern.compile("(?:이번에|이번주에?|오늘|요즘)?(?:차트에?)?(?:새로|신규로?|새롭게)(?:진입한?|들어온|올라온)(?:노래|음악|곡)?(?:들|만|을|를)?");
+    private static final Pattern NEXT = Pattern.compile("(?:(?:이|지금|현재)(?:듣는|나오는|재생중인)?(?:노래|곡|음악))?다음에(.+)");
+    private static final Pattern TIMER = Pattern.compile("(?:지금부터)?([0-9]{1,4}|십|이십|삼십|사십|오십|육십)분(?:후에?|뒤에?|있다가)(?:노래|음악|재생|타이머)?(?:를|을)?(?:꺼|꺼줘|꺼주세요|멈춰줘|멈춰|정지해줘|중지해줘|종료해줘|정지|중지|종료)");
+
+    private static int numberValue(String number) {
+        if (number.equals("백")) return 100;
+        if (number.equals("십")) return 10;
+        if (number.endsWith("십")) return ("이삼사오육칠팔구".indexOf(number.charAt(0)) + 2) * 10;
+        return Integer.parseInt(number);
+    }
+
+    static ChartRequest chartRequest(String query, Bundle extras) {
+        for (String raw : Arrays.asList(query, extra(extras, MediaStore.EXTRA_MEDIA_PLAYLIST), extra(extras, MediaStore.EXTRA_MEDIA_TITLE))) {
+            String key = spokenTarget(stripShuffle(VoiceQuery.clean(normalize(raw))));
+            KoreaChart.Region region = KoreaChart.Region.KR;
+            for (var candidate : KoreaChart.Region.values()) {
+                if (key.contains(candidate.label)) { region = candidate; break; }
+            }
+            boolean chart = CHART.matcher(key).matches();
+            key = key.replaceFirst("^(?:애플뮤직|applemusic)?(?:대한민국|한국|국내|미국|일본|글로벌|세계)?(?:오늘의|요즘)?", "");
+            if (raw != null && raw.contains("세계")) region = KoreaChart.Region.GLOBAL;
+            if (FRESH.matcher(key).matches()) return new ChartRequest(region, 100, true);
+            var rank = RANK.matcher(key);
+            if (rank.matches()) return new ChartRequest(region, numberValue(rank.group(1)), false);
+            if (chart || CHART.matcher(key).matches() || (region != KoreaChart.Region.KR
+                    && (key.equals("차트") || key.equals("인기곡")))) return new ChartRequest(region, 100, false);
+        }
+        return null;
+    }
+
+    @androidx.annotation.OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)
+    private PlaybackPlan control(String raw, String target) {
+        var timer = TIMER.matcher(raw);
+        AudioLibrary.Song current = library.find(PlaybackService.currentSongId());
+        if (timer.matches()) {
+            int minutes = numberValue(timer.group(1));
+            if (minutes < 1 || minutes > 240) return new PlaybackPlan(Collections.emptyList(),false,"타이머는 1~240분입니다");
+            if (current == null) return new PlaybackPlan(Collections.emptyList(),false,"먼저 음악을 재생하세요");
+            return new PlaybackPlan(Collections.emptyList(), false, minutes + "분 후 정지", false, false, Action.TIMER, minutes);
+        }
+        if (raw.matches("(?:(?:이|지금|현재)(?:듣는|나오는|재생중인)?(?:곡|음악|노래)(?:을|를)?)?즐겨찾기(?:에|로)?(?:추가|등록|넣어)(?:해)?(?:줘|주세요)?")) {
+            if (current == null) return new PlaybackPlan(Collections.emptyList(),false,"먼저 음악을 재생하세요");
+            return new PlaybackPlan(Collections.singletonList(current),false,"현재 곡 즐겨찾기 추가",false,false,Action.FAVORITE,0);
+        }
+        var next = NEXT.matcher(target);
+        if (!next.matches()) return null;
+        if (current == null) return new PlaybackPlan(Collections.emptyList(),false,"먼저 음악을 재생하세요");
+        String key = next.group(1);
+        String artist = MEDIA_SUFFIX.matcher(key).replaceFirst("");
+        VoiceQuery voice = new VoiceQuery(library, drive.app);
+        List<AudioLibrary.Song> options = new ArrayList<>();
+        for (var song : library.snapshot()) if (voice.sameArtist(song, artist)) options.add(song);
+        if (options.isEmpty()) options.addAll(songsForKey(key));
+        if (options.isEmpty() && !artist.equals(key)) options.addAll(songsForKey(artist));
+        if (options.size() > 1) options.removeIf(s -> s.id().equals(current.id()));
+        if (options.isEmpty()) return new PlaybackPlan(Collections.emptyList(),false,"다음에 재생할 곡을 찾지 못했습니다");
+        return new PlaybackPlan(Collections.singletonList(options.get(0)),false,"다음 곡 예약",false,false,Action.NEXT,0);
     }
 
     PlaybackPlan plan(String query, Bundle extras) {
@@ -78,20 +140,24 @@ final class CarSearch {
         String key = shuffle ? stripShuffle(rawKey) : rawKey;
         String target = spokenTarget(key);
         String rawTarget = spokenTarget(rawKey);
-        boolean chart = chartRequest(query, extras);
+        PlaybackPlan command = control(rawKey, target);
+        if (command != null) return command;
+        ChartRequest chart = chartRequest(query, extras);
         String listName = normalize(extra(extras, MediaStore.EXTRA_MEDIA_PLAYLIST));
         if (!listName.isEmpty()) {
             List<AudioLibrary.Song> tracks = requestedPlaylist(listName);
-            if (tracks.isEmpty() && !chart) {
+            if (tracks.isEmpty() && chart == null) {
                 List<AudioLibrary.Song> builtin = builtinSongs(stripShuffle(listName));
                 if (builtin != null) tracks = builtin;
             }
             if (!tracks.isEmpty()) return new PlaybackPlan(tracks, shuffle, "요청한 플레이리스트");
         }
 
-        if (chart) {
-            List<AudioLibrary.Song> songs = library.chart.queue(library);
-            String reason = library.chart.hasData() ? "한국 TOP 100 · 보관함 일치" : "차트 탭에서 순위를 먼저 받아주세요";
+        if (chart != null) {
+            var songs = library.chart.queue(library, chart.region(), chart.limit(), chart.fresh());
+            String reason = library.chart.feed(chart.region()).hasData()
+                    ? chart.region().label + (chart.fresh() ? " 신규 진입곡" : " TOP " + chart.limit()) + " · 보관함 일치"
+                    : "해당 차트 탭에서 순위를 먼저 받아주세요";
             return new PlaybackPlan(songs, shuffle, reason, false, true);
         }
 

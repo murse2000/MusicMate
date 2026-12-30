@@ -70,9 +70,15 @@ public final class MainActivity extends Activity {
     private final ExecutorService detailWorker = Executors.newFixedThreadPool(2);
     private boolean ready;
     private boolean resumed;
+    private String visibleMix = "";
+    private final Runnable weatherListener = this::displayMix;
+    private int videoRequest;
+    private Future<?> videoTask;
+    private Runnable videoTimeout;
     private boolean chartVisible;
-    private final Runnable chartListener = this::displayChart;
-    private final Runnable libraryListener = this::displayLibrary;
+    private KoreaChart.Region region = KoreaChart.Region.KR;
+    private final Runnable chartListener = this::displayLibrary;
+    private final Runnable libraryListener = () -> { displayLibrary(); displayMix(); };
     private final Runnable statsListener = () -> { if (resumed) displayLibrary(); };
     private final java.util.function.Consumer<JSONObject> sessionListener = this::display;
     private String requestedTab;
@@ -96,6 +102,7 @@ public final class MainActivity extends Activity {
         details = new TrackDetails(getApplicationContext());
         lyricsStore = new LyricsStore(getApplicationContext());
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
+        library.weather.observe(weatherListener);
         library.chart.addListener(chartListener);
         library.addListener(libraryListener);
         library.addStatsListener(statsListener);
@@ -196,27 +203,114 @@ public final class MainActivity extends Activity {
         sendToPage("renderMusicMate", state.toString());
     }
 
+    private void displayMix() {
+        if (!ready || !resumed || visibleMix.isEmpty()) return;
+        try { sendToPage("renderPersonalMix", new PersonalMix(library).view(visibleMix).toString()); }
+        catch (JSONException e) { session.showMessage("추천을 표시할 수 없습니다."); }
+    }
+
+    private void mixAction(JSONObject data) {
+        String key = data.optString("key", "daily");
+        if (!PersonalMix.NAMES.containsKey(key)) return;
+        visibleMix = key;
+        switch (data.optString("action")) {
+            case "close" -> { visibleMix = ""; return; }
+            case "weather" -> library.weather.select(data.optString("choice"));
+            case "update" -> library.weather.refresh(true);
+            case "play" -> {
+                List<AudioLibrary.Song> songs = new ArrayList<>();
+                var ids = data.optJSONArray("ids");
+                if (ids != null) for (int i = 0; i < Math.min(ids.length(), 30); i++) {
+                    var song = library.find(ids.optString(i));
+                    if (song != null && !songs.contains(song)) songs.add(song);
+                }
+                if (!songs.isEmpty()) playback.playRanked(data.optString("id", songs.get(0).id()), songs);
+                return;
+            }
+            default -> library.weather.refresh(false);
+        }
+        displayMix();
+    }
+
     private void displayChart() {
         if (!ready || !resumed || !chartVisible) return;
-        try { sendToPage("renderKoreaChart", library.chart.view(library).toString()); }
+        try { sendToPage("renderKoreaChart", library.chart.view(library, region).toString()); }
         catch (JSONException e) { session.showMessage("차트를 표시할 수 없습니다."); }
     }
 
-    private void chartAction(JSONObject data) {
+    private void cancelVideo() {
+        videoRequest++;
+        if (videoTimeout != null && page != null) page.removeCallbacks(videoTimeout);
+        if (videoTask != null) {
+            videoTask.cancel(true);
+            sendToPage("chartVideoPending", "");
+        }
+        videoTask = null;
+        videoTimeout = null;
+    }
+
+    private void launchVideo(int request, Uri target) {
+        if (request != videoRequest || !chartVisible || !resumed || isFinishing() || isDestroyed()) return;
+        cancelVideo();
+        Intent view = new Intent(Intent.ACTION_VIEW, target);
+        try {
+            startActivity(new Intent(view).setPackage("com.google.android.youtube"));
+        } catch (ActivityNotFoundException | SecurityException unavailable) {
+            try { startActivity(view); }
+            catch (ActivityNotFoundException | SecurityException missing) {
+                Toast.makeText(this, "YouTube 앱 또는 웹 브라우저를 설치해 주세요.", Toast.LENGTH_SHORT).show();
+            }
+        }
+    }
+
+    private void openChartVideo(String id, boolean searchOnly) {
+        if (!chartVisible || !resumed) return;
+        cancelVideo();
+        var selected = region;
+        var entry = library.chart.find(selected, id);
+        if (entry == null) {
+            Toast.makeText(this, "차트가 변경되었습니다. 곡을 다시 선택하세요.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        int request = videoRequest;
+        if (searchOnly) {
+            launchVideo(request, LyricsVideo.search(selected, entry));
+            return;
+        }
+        sendToPage("chartVideoPending", id);
+        videoTimeout = () -> launchVideo(request, LyricsVideo.search(selected, entry));
+        page.postDelayed(videoTimeout, 4000);
+        videoTask = detailWorker.submit(() -> {
+            Uri target = LyricsVideo.resolve(selected, entry);
+            runOnUiThread(() -> launchVideo(request, target));
+        });
+    }
+
+    private void chartAction(JSONObject data) throws JSONException {
         String id = data.optString("id");
+        region = KoreaChart.Region.from(data.optString("region", region.name()));
         switch (data.optString("action")) {
-            case "close" -> chartVisible = false;
+            case "close" -> { cancelVideo(); chartVisible = false; }
+            case "lyricsVideo", "lyricsSearch" -> openChartVideo(id, "lyricsSearch".equals(data.optString("action")));
             case "load", "refresh" -> {
                 chartVisible = true;
-                library.chart.refresh("refresh".equals(data.optString("action")));
+                library.chart.feed(region).refresh("refresh".equals(data.optString("action")));
                 displayChart();
             }
+            case "detail" -> sendToPage("chartDetail", library.chart.detail(library, region, id).toString());
+            case "wish", "linkTrack" -> {
+                library.chart.edit(region, data.getString("action"), id, data.optString("localId"), library);
+                BackupManager.schedule(getApplicationContext());
+                displayLibrary();
+                PlaybackService.refreshCharts();
+            }
             case "link" -> {
-                try { startActivity(new Intent(Intent.ACTION_VIEW, library.chart.link(id))); }
+                try { startActivity(new Intent(Intent.ACTION_VIEW, library.chart.link(region, id))); }
                 catch (ActivityNotFoundException e) { session.showMessage("Apple Music을 열 수 있는 앱이 없습니다."); }
             }
             case "play" -> {
-                var songs = library.chart.queue(library);
+                var songs = library.chart.queue(library, region, 100, data.optBoolean("fresh"));
+                if (data.optBoolean("savedOnly") && library.find(id) != null) songs = Collections.singletonList(library.find(id));
                 if (songs.isEmpty() || !id.isEmpty() && songs.stream().noneMatch(s -> s.id().equals(id))) {
                     displayChart();
                     session.showMessage("보관함에서 재생할 곡을 찾지 못했습니다.");
@@ -660,6 +754,7 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        library.chart.refreshSaved();
         TransferService.listener=message->{ transferInfo=message; sendToPage("syncInfo",message); };
         if(!transfers.sharing()) transferInfo=TransferService.current(this);
         session.attach(sessionListener);
@@ -667,12 +762,14 @@ public final class MainActivity extends Activity {
         if (ready) {
             session.refresh();
             displayLibrary();
+            displayMix();
             if(!transferInfo.isEmpty()) sendToPage("syncInfo",transferInfo);
         }
     }
 
     @Override
     protected void onPause() {
+        cancelVideo();
         resumed = false;
         TransferService.listener=null;
         playback.setVisible(false);
@@ -681,8 +778,10 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        cancelVideo();
         transfers.close();
         session.detach(sessionListener);
+        library.weather.remove(weatherListener);
         library.chart.removeListener(chartListener);
         library.removeListener(libraryListener);
         library.removeStatsListener(statsListener);
@@ -716,9 +815,15 @@ public final class MainActivity extends Activity {
                                 requestedTab = null;
                             }
                         }
+                        case "personalMix" -> mixAction(data);
                         case "koreaChart" -> chartAction(data);
-                        case "voice" -> sendToPage("voiceState",
-                                VoiceSettings.handle(MainActivity.this, library, playback, data).toString());
+                        case "voice" -> {
+                            sendToPage("voiceState", VoiceSettings.handle(MainActivity.this, library, playback, data).toString());
+                            if ("aliases".equals(data.optString("action"))) {
+                                displayLibrary();
+                                PlaybackService.refreshCharts();
+                            }
+                        }
                         case "words" -> searchWords(data.optString("term"));
                         case "wave" -> {
                             if (waveJob != null) waveJob.cancel(true);
@@ -824,7 +929,10 @@ public final class MainActivity extends Activity {
                         case "cleanupRemoveMissing" -> session.cleanupRemoveMissing();
                         case "cleanupImportUntracked" -> session.cleanupImportUntracked();
                         case "cleanupDedupe" -> session.cleanupDedupe();
-                        case "loadReport" -> session.loadReport();
+                        case "loadReport" -> {
+                            PlaybackService.checkpointListen();
+                            session.loadReport();
+                        }
                         case "checkUpdate" -> UpdateManager.checkNow(MainActivity.this);
                         case "exitApp" -> finish();
                         case "cancel" -> session.cancel();
@@ -836,7 +944,9 @@ public final class MainActivity extends Activity {
                             String id = data.optString("id");
                             if (library.find(id) != null) {
                                 selectTab("home");
-                                playback.play(id, library.queue(data.optString("scope")));
+                                String scope = data.optString("scope");
+                                if (scope.startsWith("playlist:chart-")) playback.playRanked(id, library.queue(scope));
+                                else playback.play(id, library.queue(scope));
                             }
                         }
                         case "playToggle" -> playback.toggle();
@@ -891,6 +1001,11 @@ public final class MainActivity extends Activity {
             if ("https".equals(uri.getScheme()) && ASSET_HOST.equals(uri.getHost())
                     && (uri.getPort() == -1 || uri.getPort() == 443) && path != null
                     && !path.contains("..")) {
+                if (path.startsWith("/chart-cover/") && uri.getPathSegments().size() == 3) {
+                    var parts = uri.getPathSegments();
+                    byte[] image = library.chart.artwork(KoreaChart.Region.from(parts.get(1)), parts.get(2));
+                    if (image != null) return new WebResourceResponse("image/jpeg", null, new ByteArrayInputStream(image));
+                }
                 if (path.equals("/cover.jpg")) {
                     byte[] cover = session.cover();
                     if (cover != null) return new WebResourceResponse("image/jpeg", null, new ByteArrayInputStream(cover));

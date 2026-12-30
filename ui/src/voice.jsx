@@ -5,6 +5,14 @@ import './voice.css';
 
 const examples = [
   ['인기 차트', '요즘 인기곡 틀어줘'],
+  ['상위 10곡', '인기곡 10위까지만 틀어줘'],
+  ['신규 진입', '이번에 새로 진입한 곡 틀어줘'],
+  ['즐겨찾기 추가', '지금 노래 즐겨찾기에 추가해줘'],
+  ['가수 전곡', '이 가수 노래 전부 틀어줘'],
+  ['출근길', '출근할 때 자주 듣는 음악 틀어줘'],
+  ['타이머', '30분 후 음악 꺼줘'],
+  ['다음 곡 예약', '이 노래 다음에 아이유 노래 틀어줘'],
+  ['데일리 믹스', '데일리 믹스 틀어줘'],
   ['90년대', '90년대 노래 틀어줘'],
   ['신나는 곡', '신나는 음악 틀어줘'],
   ['비 오는 날', '비 오는 날 듣기 좋은 노래 틀어줘'],
@@ -110,11 +118,11 @@ export function VoicePanel({ song }) {
         onClick={() => tryQuery(text)}>{name}</button>)}
     </div>
     {result && <div className="voice-result" aria-live="polite">
-      <strong>{result.reason}{!result.resume && ' · ' + result.count + '곡'}{result.shuffle && ' · 셔플'}</strong>
+      <strong>{result.reason}{!result.control && !result.resume && ' · ' + result.count + '곡'}{result.shuffle && ' · 셔플'}</strong>
       {result.items.map((track, i) => <p key={i}>{i + 1}. {track.title}{track.artist && ' · ' + track.artist}</p>)}
       {result.count > 5 && <p>외 {result.count - 5}곡</p>}
-      {result.resume || result.count > 0
-        ? <button className="effect-chip selected" onClick={() => update('play', { query })}><Play size={13}/>재생 테스트</button>
+      {result.control || result.resume || result.count > 0
+        ? <button className="effect-chip selected" onClick={() => update('play', { query })}><Play size={13}/>{result.control ? '명령 실행' : '재생 테스트'}</button>
         : <p>일치하는 곡이 없습니다. 검색 정보와 가수 별칭을 확인하세요.</p>}
     </div>}
     {state && <>

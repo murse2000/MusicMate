@@ -1,17 +1,14 @@
 package com.murse2000.youtubemusicmate;
 
-import static com.murse2000.youtubemusicmate.CarSearch.normalize;
 
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.SettableFuture;
-import com.murse2000.youtubemusicmate.AudioLibrary.Song;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -34,7 +31,7 @@ import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Only chart metadata is downloaded. All playback items are resolved from the local library. */
+/** A single storefront feed. The original Korean feed retains its local cache across upgrades. */
 final class KoreaChart {
     static final String SCOPE = "koreaTop100";
     static final String PLAYLIST = "pl.d3d10c32fbc540b38e266367dc8cb00c";
@@ -44,35 +41,62 @@ final class KoreaChart {
             "<script\\b[^>]*\\bid\\s*=\\s*[\"']?serialized-server-data[\"']?[^>]*>(.*?)</script>",
             Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
     private static final long TTL = 6 * 60 * 60 * 1000L;
-    private final Context context;
+    enum Region {
+        KR("한국", "kr", PLAYLIST, SOURCE),
+        US("미국", "us", "pl.606afcbb70264d2eb2b51d8dbcfa6a12", "top-100-usa"),
+        JP("일본", "jp", "pl.043a2c9876114d95a4659988497567be", "top-100-japan"),
+        GLOBAL("글로벌", "us", "pl.d25f5d1181894928af76c85c967f8f31", "top-100-global");
+
+        final String label, store, playlist, source;
+        Region(String label, String store, String playlist, String slug) {
+            this.label = label;
+            this.store = store;
+            this.playlist = playlist;
+            this.source = slug.startsWith("https:") ? slug : "https://music.apple.com/" + store + "/playlist/" + slug + "/" + playlist;
+        }
+
+        static Region from(String value) {
+            for (Region r : values()) if (r.name().equalsIgnoreCase(value)) return r;
+            return KR;
+        }
+    }
+    final Region region;
     private final SharedPreferences cache;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final Executor worker = Executors.newSingleThreadExecutor();
+    private static final Executor worker = Executors.newFixedThreadPool(2);
     private final Set<Runnable> listeners = new HashSet<>();
-    private List<Entry> rows = Collections.emptyList();
+    volatile List<Entry> rows = Collections.emptyList();
     private long fetchedAt;
     private String error = "";
     private SettableFuture<Boolean> loading;
 
-    record Entry(String id, String title, String artist, int previous) {
+    record Entry(String id, String title, String artist, int previous, String art) {
+        static Entry read(JSONObject e) throws JSONException {
+            return new Entry(e.getString("id"), e.getString("title"), e.getString("artist"),
+                    e.optInt("previous"), e.optString("art"));
+        }
         JSONObject json() throws JSONException {
-            return new JSONObject().put("id", id).put("title", title).put("artist", artist).put("previous", previous);
+            return new JSONObject().put("id", id).put("title", title).put("artist", artist).put("previous", previous).put("art", art);
         }
     }
 
-    KoreaChart(Context context) {
-        this.context = context;
-        cache = context.getSharedPreferences("korea_chart", Context.MODE_PRIVATE);
+    KoreaChart(Context context, Region region) {
+        this.region = region;
+        cache = context.getSharedPreferences(region == Region.KR ? "korea_chart" : "chart_" + region.name(), Context.MODE_PRIVATE);
         try {
             JSONArray saved = new JSONArray(cache.getString("tracks", "[]"));
             if (saved.length() != 100) return;
             var restored = new ArrayList<Entry>();
             for (int i = 0; i < saved.length(); i++) {
                 var e = saved.getJSONObject(i);
-                restored.add(new Entry(e.getString("id"), e.getString("title"), e.getString("artist"), e.optInt("previous")));
+                restored.add(Entry.read(e));
             }
             rows = restored;
             fetchedAt = cache.getLong("time", 0);
+            if (!cache.contains("hasArt")) {
+                if (fetchedAt > 0) saveDay(cache.edit(), rows, fetchedAt).apply();
+                // Fetch thumbnail URLs on the first refresh after upgrading from 0.18.2.
+            }
         } catch (JSONException ignored) {}
     }
 
@@ -84,13 +108,13 @@ final class KoreaChart {
     ListenableFuture<Boolean> refresh(boolean force) {
         if (loading != null) return Futures.nonCancellationPropagating(loading);
         long age = System.currentTimeMillis() - fetchedAt;
-        if (!force && hasData() && age >= 0 && age < TTL) return Futures.immediateFuture(true);
+        if (!force && cache.getBoolean("hasArt", false) && hasData() && age >= 0 && age < TTL) return Futures.immediateFuture(true);
         SettableFuture<Boolean> result = SettableFuture.create();
         loading = result;
         error = "";
         worker.execute(() -> {
             try {
-                List<Entry> downloaded = parse(fetch());
+                List<Entry> downloaded = parse(fetch(), region);
                 main.post(() -> complete(result, downloaded, ""));
             } catch (JSONException | IllegalArgumentException e) {
                 main.post(() -> complete(result, null, "Apple Music에서 100곡 전체를 확인하지 못했습니다."));
@@ -110,7 +134,8 @@ final class KoreaChart {
                 JSONArray saved = new JSONArray();
                 for (Entry entry : next) saved.put(entry.json());
                 long now = System.currentTimeMillis();
-                cache.edit().putLong("time", now).putString("tracks", saved.toString()).apply();
+                saveDay(cache.edit(), next, now).putLong("time", now).putString("tracks", saved.toString())
+                        .putBoolean("hasArt", true).apply();
                 fetchedAt = now;
                 rows = next;
             } catch (JSONException e) {
@@ -121,11 +146,11 @@ final class KoreaChart {
         for (Runnable listener : new ArrayList<>(listeners)) listener.run();
     }
 
-    private static String fetch() throws IOException {
-        return fetch(new URL(SOURCE), 2);
+    private String fetch() throws IOException {
+        return fetch(new URL(region.source), 2);
     }
 
-    private static String fetch(URL url, int redirects) throws IOException {
+    private String fetch(URL url, int redirects) throws IOException {
         HttpURLConnection connection = (HttpURLConnection) url.openConnection();
         connection.setRequestProperty("Accept-Language", "ko-KR,ko;q=0.9");
         connection.setRequestProperty("Accept", "text/html");
@@ -138,7 +163,7 @@ final class KoreaChart {
             if (code >= 300 && code < 400 && redirects > 0 && connection.getHeaderField("Location") != null) {
                 URL next = new URL(url, connection.getHeaderField("Location"));
                 if ("https".equals(next.getProtocol()) && "music.apple.com".equalsIgnoreCase(next.getHost())
-                        && next.getPath().endsWith("/" + PLAYLIST)) return fetch(next, redirects - 1);
+                        && next.getPath().endsWith("/" + region.playlist)) return fetch(next, redirects - 1);
             }
             if (code != 200) throw new IOException("Chart unavailable");
             try (var stream = connection.getInputStream(); var buffer = new ByteArrayOutputStream()) {
@@ -153,13 +178,13 @@ final class KoreaChart {
     }
 
     // The public page contains an ordered JSON track list. Reject partial or unrelated pages.
-    static List<Entry> parse(String html) throws JSONException {
+    static List<Entry> parse(String html, Region region) throws JSONException {
         Matcher data = DATA.matcher(html);
         if (!data.find()) throw new JSONException("Missing playlist metadata");
         var pages = new JSONObject(data.group(1)).getJSONArray("data");
         for (int p = 0; p < pages.length(); p++) {
             var page = pages.getJSONObject(p);
-            if (!PLAYLIST.equals(page.getJSONObject("intent").getJSONObject("contentDescriptor")
+            if (!region.playlist.equals(page.getJSONObject("intent").getJSONObject("contentDescriptor")
                     .getJSONObject("identifiers").optString("storeAdamID"))) continue;
             var sections = page.getJSONObject("data").getJSONArray("sections");
             for (int s = 0; s < sections.length(); s++) {
@@ -177,12 +202,16 @@ final class KoreaChart {
                     if (!id.matches("[0-9]{1,20}") || !ids.add(id) || title.isEmpty() || title.length() > 500
                             || artist.isEmpty() || artist.length() > 500 || row.optInt("rankingText", -1) != i + 1)
                         throw new JSONException("Invalid ranking");
-                    entries.add(new Entry(id, title, artist, 0));
+                    var art = row.optJSONObject("artwork");
+                    var dict = art == null ? null : art.optJSONObject("dictionary");
+                    String url = dict == null ? "" : dict.optString("url", "").replace("{w}", "120")
+                            .replace("{h}", "120").replace("{f}", "jpg");
+                    entries.add(new Entry(id, title, artist, 0, url));
                 }
                 return entries;
             }
         }
-        throw new JSONException("Korean TOP 100 missing");
+        throw new JSONException("TOP 100 missing");
     }
 
     static List<Entry> compare(List<Entry> fresh, List<Entry> saved) {
@@ -195,59 +224,45 @@ final class KoreaChart {
         for (int i = 0; i < fresh.size(); i++) {
             Entry e = fresh.get(i);
             int before = changed ? previous.getOrDefault(e.id(), -1) : saved.get(i).previous();
-            updated.add(new Entry(e.id(), e.title(), e.artist(), before));
+            updated.add(new Entry(e.id(), e.title(), e.artist(), before, e.art()));
         }
         return updated;
     }
 
-    Uri link(String id) {
-        if (id.isEmpty()) return Uri.parse(SOURCE);
-        for (Entry entry : rows) {
-            if (entry.id().equals(id) && id.matches("[0-9]{1,20}"))
-                return Uri.parse("https://music.apple.com/kr/song/" + id);
-        }
-        return Uri.parse(SOURCE);
+    JSONObject status() throws JSONException {
+        return new JSONObject().put("region", region.name()).put("regionLabel", region.label)
+                .put("time", fetchedAt).put("error", error).put("loading", loading != null);
     }
 
-    // No library data leaves the device. A shared title alone cannot establish a match.
-    private Map<String, Song> localMatches(AudioLibrary library) {
-        Map<String, Song> result = new HashMap<>();
-        if (!hasData()) return result;
-        var voice = new VoiceQuery(library, context);
-        Map<String, List<Song>> titles = new HashMap<>();
-        for (Song song : library.snapshot())
-            titles.computeIfAbsent(normalize(song.title()), k -> new ArrayList<>()).add(song);
-        Set<String> used = new HashSet<>();
-        for (var entry : rows) {
-            String artist = normalize(entry.artist());
-            for (var song : titles.getOrDefault(normalize(entry.title()), Collections.emptyList())) {
-                if (voice.sameArtist(song, artist) && used.add(song.id())) {
-                    result.put(entry.id(), song);
-                    break;
+    private SharedPreferences.Editor saveDay(SharedPreferences.Editor editor, List<Entry> list, long time) {
+        long day = java.time.Instant.ofEpochMilli(time).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toEpochDay();
+        JSONArray ids = new JSONArray();
+        for (Entry row : list) ids.put(row.id());
+        for (String key : cache.getAll().keySet()) {
+            if (!key.startsWith("day.")) continue;
+            try {
+                if (Long.parseLong(key.substring(4)) < day - 29) editor.remove(key);
+            } catch (NumberFormatException ignored) { editor.remove(key); }
+        }
+        return editor.putString("day." + day, ids.toString());
+    }
+
+    // null is an unobserved day. 101 means observed but not in that day's Top 100.
+    JSONArray trend(String id) {
+        long today = java.time.LocalDate.now().toEpochDay();
+        JSONArray days = new JSONArray();
+        for (long day = today - 29; day <= today; day++) {
+            String value = cache.getString("day." + day, "");
+            if (value.isEmpty()) { days.put(JSONObject.NULL); continue; }
+            try {
+                JSONArray ids = new JSONArray(value);
+                int rank = 101;
+                for (int i = 0; i < ids.length(); i++) {
+                    if (id.equals(ids.optString(i))) { rank = i + 1; break; }
                 }
-            }
+                days.put(rank);
+            } catch (JSONException e) { days.put(JSONObject.NULL); }
         }
-        return result;
-    }
-
-    List<Song> queue(AudioLibrary library) {
-        var matches = localMatches(library);
-        List<Song> songs = new ArrayList<>();
-        for (Entry row : rows) {
-            Song song = matches.get(row.id());
-            if (song != null) songs.add(song);
-        }
-        return songs;
-    }
-
-    JSONObject view(AudioLibrary library) throws JSONException {
-        var matches = localMatches(library);
-        var list = new JSONArray();
-        for (Entry row : rows) {
-            Song song = matches.get(row.id());
-            list.put(row.json().put("rank", list.length() + 1).put("localId", song == null ? "" : song.id()));
-        }
-        return new JSONObject().put("tracks", list).put("time", fetchedAt).put("error", error)
-                .put("loading", loading != null).put("localCount", matches.size());
+        return days;
     }
 }

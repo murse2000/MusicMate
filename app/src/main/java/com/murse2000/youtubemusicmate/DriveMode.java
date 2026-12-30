@@ -11,8 +11,6 @@ final class DriveMode {
     final Context app;
     String key="";
     JSONObject config=new JSONObject();
-    private String counted="";
-    private long started;
 
     DriveMode(Context app,AudioLibrary library) {
         this.app=app;
@@ -40,21 +38,11 @@ final class DriveMode {
     }
 
     void select(String id,JSONObject profile) {
-        if(!id.equals(key)) counted="";
         key=id;
         config=profile;
     }
 
-    void listen(String songId) {
-        if(songId.equals(counted)) return;
-        counted=songId;
-        started=android.os.SystemClock.elapsedRealtime();
-    }
-
     void credit(String songId) {
-        if(!active() || songId.isEmpty() || !songId.equals(counted) || started<0 ||
-                android.os.SystemClock.elapsedRealtime()-started<15000) return;
-        started=-1;
         var h=history();
         String k="plays."+songId;
         h.edit().putInt(k,h.getInt(k,0)+1).putLong("last."+songId,System.currentTimeMillis()).apply();
@@ -64,12 +52,13 @@ final class DriveMode {
         var h=history();
         var tracks=library.snapshot();
         long cutoff=System.currentTimeMillis()-4*3600000L;
+        var habits = new PersonalMix(library);
         Map<String,Integer> scores=new HashMap<>();
         for(var song:tracks) {
             int count=h.getInt("plays."+song.id(),0);
             long last=h.getLong("last."+song.id(),0L);
             int score=Math.min(12,count)*5+(library.isFavorite(song.id())?18:0)
-                    +Math.min(song.playCount(),9)-(last>cutoff?80:0);
+                    +Math.min(song.playCount(),9)-(last>cutoff?80:0)-habits.penalty(song.id());
             scores.put(song.id(),score);
         }
         tracks.sort(Comparator.comparingInt((AudioLibrary.Song s)->scores.get(s.id())).reversed());

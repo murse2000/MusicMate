@@ -129,8 +129,9 @@ public final class PlaybackService extends MediaLibraryService {
     private ExoPlayer player;
     private SharedPreferences lastPlayback;
     private List<CommandButton> playbackButtons = Collections.emptyList();
-    private String lastCountedId = "";
+    private ListeningTracker listening;
     private Set<String> browsedGroups = Collections.emptySet();
+    private final Runnable mixListener = this::mixChanged;
     private final Runnable chartListener = this::chartChanged;
     private final Runnable libraryListener = this::libraryChanged;
     private final Runnable statsListener = this::statsChanged;
@@ -162,6 +163,45 @@ public final class PlaybackService extends MediaLibraryService {
     static CarSearch.PlaybackPlan previewSearch(String query) {
         PlaybackService service = activeInstance;
         return service == null ? null : service.search.plan(query, null);
+    }
+
+    static boolean testControl(String query, CarSearch.PlaybackPlan plan) {
+        var service = activeInstance;
+        if (service == null || !service.applyVoiceControl(plan)) return false;
+        VoiceSettings.record(service, service.getPackageName(), service.projected, "휴대폰 테스트", query, null, plan);
+        return true;
+    }
+
+    private boolean applyVoiceControl(CarSearch.PlaybackPlan plan) {
+        MediaItem current = player.getCurrentMediaItem();
+        if (current == null) return false;
+        switch (plan.action()) {
+            case FAVORITE -> {
+                if (!library.setFavorite(songKey(current.mediaId), true)) return false;
+                updatePlaybackButtons();
+            }
+            case TIMER -> startSleepTimer(plan.minutes());
+            case NEXT -> {
+                int next = player.getCurrentMediaItemIndex() + 1;
+                var song = plan.songs().get(0);
+                player.setShuffleModeEnabled(false);
+                if (player.getRepeatMode() == Player.REPEAT_MODE_ONE) player.setRepeatMode(Player.REPEAT_MODE_OFF);
+                for (int i = next; i < player.getMediaItemCount(); i++) {
+                    if (songKey(player.getMediaItemAt(i).mediaId).equals(song.id())) {
+                        if (i != next) player.moveMediaItem(i, next);
+                        return true;
+                    }
+                }
+                player.addMediaItem(next, item(song, true, song.id()));
+            }
+            default -> { return false; }
+        }
+        return true;
+    }
+
+    static void checkpointListen() {
+        var service = activeInstance;
+        if (service != null && service.listening != null) service.listening.checkpoint();
     }
 
     static String currentSongId() { return activeSongId; }
@@ -264,9 +304,13 @@ public final class PlaybackService extends MediaLibraryService {
         configureStudio();
         getSystemService(AudioManager.class).registerAudioDeviceCallback(routes,mainHandler);
         mainHandler.post(blend);
+        listening = new ListeningTracker(library, player, mainHandler, id -> {
+            if (drive.active() && !waitingForDrive && drivingPlayback) drive.credit(id);
+        });
         player.addListener(new Player.Listener() {
             @Override
             public void onMediaItemTransition(MediaItem mediaItem, int reason) {
+                listening.transition(mediaItem == null ? "" : songKey(mediaItem.mediaId), reason);
                 if (sleepStopAfterSong && (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
                         || reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT)) {
                     sleepStopAfterSong = false;
@@ -291,8 +335,7 @@ public final class PlaybackService extends MediaLibraryService {
                         Player.EVENT_IS_PLAYING_CHANGED,Player.EVENT_POSITION_DISCONTINUITY,Player.EVENT_TIMELINE_CHANGED)) {
                     if(player.isPlaying() && player.getCurrentMediaItem()!=null) {
                         drivingPlayback=true;
-                        drive.listen(songKey(player.getCurrentMediaItem().mediaId));
-                    } else drive.listen("");
+                    }
                     saveDrive();
                 }
                 boolean transition = events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION);
@@ -300,9 +343,8 @@ public final class PlaybackService extends MediaLibraryService {
                 else if (events.containsAny(Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_POSITION_DISCONTINUITY)) {
                     rememberPosition(false);
                 }
-                if (transition) {
-                    recordCurrentPlay();
-                }
+                if (transition || events.containsAny(Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_PLAYBACK_STATE_CHANGED,
+                        Player.EVENT_TIMELINE_CHANGED)) listening.update();
                 if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_REPEAT_MODE_CHANGED,
                         Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)) {
                     updatePlaybackButtons();
@@ -330,6 +372,17 @@ public final class PlaybackService extends MediaLibraryService {
         Intent openPlayer = new Intent(this, MainActivity.class).setAction(SHOW_PLAYLIST);
         PendingIntent sessionActivity = PendingIntent.getActivity(this, 0, openPlayer, PendingIntent.FLAG_IMMUTABLE);
         Player mediaPlayer = new ForwardingPlayer(player) {
+            // A voice control returns the exact live queue to Media3. Do not restart or seek it.
+            @Override public void setMediaItems(List<MediaItem> items, int index, long position) {
+                if (!items.isEmpty() && index == player.getCurrentMediaItemIndex() &&
+                        items.size() == player.getMediaItemCount() && items.get(0) == player.getMediaItemAt(0)) {
+                    boolean same = true;
+                    for (int i = 1; i < items.size(); i++) same &= items.get(i) == player.getMediaItemAt(i);
+                    if (same) return;
+                }
+                super.setMediaItems(items, index, position);
+            }
+
             @Override public MediaMetadata getMediaMetadata() {
                 MediaMetadata metadata = super.getMediaMetadata();
                 MediaItem playing=player.getCurrentMediaItem();
@@ -347,6 +400,8 @@ public final class PlaybackService extends MediaLibraryService {
         session = new MediaLibrarySession.Builder(this, mediaPlayer, new BrowserCallback())
                 .setSessionActivity(sessionActivity)
                 .build();
+        library.weather.observe(mixListener);
+        library.weather.refresh(false);
         library.chart.addListener(chartListener);
         library.addListener(libraryListener);
         library.addStatsListener(statsListener);
@@ -448,16 +503,13 @@ public final class PlaybackService extends MediaLibraryService {
     private androidx.lifecycle.LiveData<Integer> connection;
     private final androidx.lifecycle.Observer<Integer> projection=value->{
         projected=value!=null && value==androidx.car.app.connection.CarConnection.CONNECTION_TYPE_PROJECTION;
-        if (projected && library.chart.hasData()) library.chart.refresh(false);
+        if (projected) { library.chart.refreshSaved(); library.weather.refresh(false); }
         updateDrive();
     };
 
     private final Runnable driveTick=new Runnable() {
         @Override public void run() {
             if(!waitingForDrive && drive.active() && player.isPlaying() && player.getCurrentMediaItem()!=null) {
-                String id=songKey(player.getCurrentMediaItem().mediaId);
-                drive.listen(id);
-                drive.credit(id);
                 if(!drivingPlayback) {
                     drivingPlayback=true;
                     saveDrive();
@@ -737,6 +789,7 @@ public final class PlaybackService extends MediaLibraryService {
 
     @Override
     public void onDestroy() {
+        if (listening != null) listening.finish(false);
         if(connection!=null) connection.removeObserver(projection);
         mainHandler.removeCallbacks(startDrive);
         mainHandler.removeCallbacks(driveTick);
@@ -758,6 +811,7 @@ public final class PlaybackService extends MediaLibraryService {
         if (activeInstance == this) activeInstance = null;
         WearBridge.publishUnavailable(this);
         getSharedPreferences("music", MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(themeListener);
+        library.weather.remove(mixListener);
         library.chart.removeListener(chartListener);
         library.removeListener(libraryListener);
         library.removeStatsListener(statsListener);
@@ -791,13 +845,14 @@ public final class PlaybackService extends MediaLibraryService {
         }
     }
 
-    private void recordCurrentPlay() {
-        MediaItem current = player.getCurrentMediaItem();
-        if (current == null) return;
-        String songId = songKey(current.mediaId);
-        if (library.find(songId) == null || songId.equals(lastCountedId)) return;
-        lastCountedId = songId;
-        library.recordPlay(songId);
+    private void mixChanged() {
+        if (session == null) return;
+        session.notifyChildrenChanged(EXPLORE, exploreItems().size(), null);
+        session.notifyChildrenChanged("mix:weather", new PersonalMix(library).songs("weather").size(), null);
+    }
+
+    private static boolean isMix(String id) {
+        return id.startsWith(PersonalMix.PREFIX) && PersonalMix.NAMES.containsKey(id.substring(PersonalMix.PREFIX.length()));
     }
 
     private List<MediaItem> exploreItems() {
@@ -805,17 +860,31 @@ public final class PlaybackService extends MediaLibraryService {
         visible.removeIf(item -> (DriveMode.AM.equals(item.mediaId) || DriveMode.PM.equals(item.mediaId))
                 && drive.config.optString(item.mediaId, "").isEmpty());
         if (library.chart.queue(library).isEmpty()) visible.removeIf(item -> KoreaChart.SCOPE.equals(item.mediaId));
+        for (String key : Arrays.asList("daily", "now", "rediscover", "weather", "7080", "8090", "2000", "2010", "2020")) {
+            if (key.equals("weather") && library.weather.condition().isEmpty()) continue;
+            visible.add(folder(PersonalMix.PREFIX + key, PersonalMix.NAMES.get(key), MediaMetadata.MEDIA_TYPE_PLAYLIST));
+        }
         return visible;
+    }
+
+    static void refreshCharts() {
+        var service = activeInstance;
+        if (service != null) service.chartChanged();
     }
 
     private void chartChanged() {
         if (session == null) return;
         session.notifyChildrenChanged(KoreaChart.SCOPE, library.chart.queue(library).size(), null);
+        session.notifyChildrenChanged(COLLECTION, library.browsePlaylists().size(), null);
+        for (var list : library.chart.automatic(library)) session.notifyChildrenChanged(LIST_PREFIX + list.id(), list.tracks().size(), null);
         session.notifyChildrenChanged(EXPLORE, exploreItems().size(), null);
     }
 
     private void libraryChanged() {
-        if (library.chart.hasData()) chartChanged();
+        if (library.chart.hasData()) {
+            session.notifyChildrenChanged(KoreaChart.SCOPE, library.chart.queue(library).size(), null);
+            session.notifyChildrenChanged(EXPLORE, exploreItems().size(), null);
+        }
         for (int index = player.getMediaItemCount() - 1; index >= 0; index--) {
             if (library.find(songKey(player.getMediaItemAt(index).mediaId)) == null) player.removeMediaItem(index);
         }
@@ -825,7 +894,7 @@ public final class PlaybackService extends MediaLibraryService {
         session.notifyChildrenChanged(RECENT, library.recentlyAdded().size(), null);
         session.notifyChildrenChanged(RECENT_PLAYED, library.recentlyPlayed().size(), null);
         session.notifyChildrenChanged(TOP_PLAYED, library.mostPlayed().size(), null);
-        List<AudioLibrary.Playlist> lists = library.playlists();
+        List<AudioLibrary.Playlist> lists = library.browsePlaylists();
         session.notifyChildrenChanged(COLLECTION, lists.size(), null);
         for (AudioLibrary.Playlist list : lists) session.notifyChildrenChanged(LIST_PREFIX + list.id(), list.tracks().size(), null);
         notifySmartChanged();
@@ -1066,7 +1135,7 @@ public final class PlaybackService extends MediaLibraryService {
         session.notifyChildrenChanged(TOP_PLAYED, library.mostPlayed().size(), null);
         notifySmartChanged();
         session.notifyChildrenChanged(EXPLORE, exploreItems().size(), null);
-        List<AudioLibrary.Playlist> lists = library.playlists();
+        List<AudioLibrary.Playlist> lists = library.browsePlaylists();
         session.notifyChildrenChanged(COLLECTION, lists.size(), null);
         for (AudioLibrary.Playlist list : lists) {
             session.notifyChildrenChanged(LIST_PREFIX + list.id(), list.tracks().size(), null);
@@ -1223,7 +1292,7 @@ public final class PlaybackService extends MediaLibraryService {
             if (SMART.equals(parentId)) return page(smartFolders(), page, pageSize, params);
             if (COLLECTION.equals(parentId)) {
                 List<MediaItem> folders = new ArrayList<>();
-                for (AudioLibrary.Playlist list : library.playlists()) folders.add(playlistFolder(list));
+                for (AudioLibrary.Playlist list : library.browsePlaylists()) folders.add(playlistFolder(list));
                 return page(folders, page, pageSize, params);
             }
             if (ARTISTS.equals(parentId) || ALBUMS.equals(parentId)) {
@@ -1242,7 +1311,7 @@ public final class PlaybackService extends MediaLibraryService {
         public ListenableFuture<LibraryResult<MediaItem>> onGetItem(MediaLibrarySession session,
                 MediaSession.ControllerInfo browser, String mediaId) {
             if (ROOT.equals(mediaId)) return Futures.immediateFuture(LibraryResult.ofItem(ROOT_ITEM, null));
-            for (List<MediaItem> folders : Arrays.asList(ROOT_CHILDREN, EXPLORE_CHILDREN)) {
+            for (List<MediaItem> folders : Arrays.asList(ROOT_CHILDREN, exploreItems())) {
                 for (MediaItem folder : folders) {
                     if (folder.mediaId.equals(mediaId)) return Futures.immediateFuture(LibraryResult.ofItem(folder, null));
                 }
@@ -1265,9 +1334,11 @@ public final class PlaybackService extends MediaLibraryService {
 
         private <T> ListenableFuture<T> withChart(String query, Bundle extras,
                 java.util.function.Supplier<ListenableFuture<T>> next) {
-            if (CarSearch.chartRequest(query, extras)) {
-                boolean cold = !library.chart.hasData();
-                var refreshed = library.chart.refresh(false);
+            var request = CarSearch.chartRequest(query, extras);
+            if (request != null) {
+                var feed = library.chart.feed(request.region());
+                boolean cold = !feed.hasData();
+                var refreshed = feed.refresh(false);
                 if (cold) return Futures.transformAsync(refreshed, available -> {
                     if (activeInstance != PlaybackService.this)
                         return Futures.immediateFailedFuture(new IllegalStateException("Playback service closed"));
@@ -1315,6 +1386,7 @@ public final class PlaybackService extends MediaLibraryService {
                         && resolveId(selection.mediaId) == null) {
                     return withChart(metadata.searchQuery, metadata.extras, () -> {
                         var plan = requestedPlan(controller, "대기열 추가", metadata.searchQuery, metadata.extras);
+                        if (plan.control()) return Futures.immediateFuture(Collections.emptyList());
                         return Futures.immediateFuture(items(plan.songs(), true, ""));
                     });
                 }
@@ -1335,7 +1407,7 @@ public final class PlaybackService extends MediaLibraryService {
             if (requested.size() == 1 && !explicitQueue) {
                 MediaItem selection = requested.get(0);
                 String scope = scope(selection.mediaId);
-                if (KoreaChart.SCOPE.equals(selection.mediaId) || KoreaChart.SCOPE.equals(scope))
+                if (KoreaChart.SCOPE.equals(selection.mediaId) || KoreaChart.SCOPE.equals(scope) || selection.mediaId.startsWith(LIST_PREFIX + "chart-"))
                     player.setShuffleModeEnabled(false);
                 if (ALL.equals(selection.mediaId) || isScopedQueue(selection.mediaId)) {
                     List<AudioLibrary.Song> catalog = browseQueue(selection.mediaId);
@@ -1361,6 +1433,15 @@ public final class PlaybackService extends MediaLibraryService {
         private ListenableFuture<MediaSession.MediaItemsWithStartPosition> playQuery(MediaSession session,
                 MediaSession.ControllerInfo controller, String query, Bundle options, long startPositionMs) {
             CarSearch.PlaybackPlan plan = requestedPlan(controller, "검색 재생", query, options);
+            if (plan.control()) {
+                if ((!canControlLibrary(controller) && !controller.isTrusted()) ||
+                        (options != null && options.getBoolean(VoiceSettings.INTENT_KEY)))
+                    return Futures.immediateFailedFuture(new SecurityException("Use a trusted media controller"));
+                if (!applyVoiceControl(plan)) return Futures.immediateFailedFuture(new IllegalStateException("No current item"));
+                List<MediaItem> live = new ArrayList<>();
+                for (int i = 0; i < player.getMediaItemCount(); i++) live.add(player.getMediaItemAt(i));
+                return queue(live, player.getCurrentMediaItemIndex(), player.getCurrentPosition());
+            }
             if (!plan.songs().isEmpty()) {
                 if (plan.shuffle() || plan.ranked()) player.setShuffleModeEnabled(plan.shuffle());
                 return queue(items(plan.songs(), true, ""), 0, startPositionMs);
@@ -1448,7 +1529,7 @@ public final class PlaybackService extends MediaLibraryService {
     private static String trackId(String id) { return id.substring(id.indexOf('/') + 1); }
 
     private static boolean isScopedQueue(String id) {
-        return !id.contains("/") && (KoreaChart.SCOPE.equals(id) || DriveMode.MIX.equals(id) || DriveMode.AM.equals(id) || DriveMode.PM.equals(id) || FAVORITES.equals(id) || RECENT.equals(id) || RECENT_PLAYED.equals(id)
+        return !id.contains("/") && (isMix(id) || KoreaChart.SCOPE.equals(id) || DriveMode.MIX.equals(id) || DriveMode.AM.equals(id) || DriveMode.PM.equals(id) || FAVORITES.equals(id) || RECENT.equals(id) || RECENT_PLAYED.equals(id)
                 || TOP_PLAYED.equals(id) || id.startsWith(LIST_PREFIX) || id.startsWith(SMART_PREFIX) || isGroup(id));
     }
 
@@ -1459,6 +1540,7 @@ public final class PlaybackService extends MediaLibraryService {
     private static boolean isGroup(String id) { return id.startsWith(ARTIST_PREFIX) || id.startsWith(ALBUM_PREFIX); }
 
     private List<AudioLibrary.Song> browseQueue(String scope) {
+        if (isMix(scope)) return new PersonalMix(library).songs(scope.substring(PersonalMix.PREFIX.length()));
         if (KoreaChart.SCOPE.equals(scope)) return library.chart.queue(library);
         if(DriveMode.MIX.equals(scope)||DriveMode.AM.equals(scope)||DriveMode.PM.equals(scope)) return drive.list(scope);
         if (RECENT.equals(scope)) return library.recentlyAdded();
@@ -1491,9 +1573,9 @@ public final class PlaybackService extends MediaLibraryService {
     }
 
     private MediaItem playlistFolder(AudioLibrary.Playlist list) {
-        List<AudioLibrary.Song> songs = library.playlistSongs(list.id());
-        Uri artwork = songs.isEmpty() ? null : PlaybackArtworkProvider.uri(this, songs.get(0));
-        return folder(LIST_PREFIX + list.id(), list.name(), MediaMetadata.MEDIA_TYPE_PLAYLIST, artwork, songs.size());
+        var first = list.tracks().isEmpty() ? null : library.find(list.tracks().get(0));
+        Uri artwork = first == null ? null : PlaybackArtworkProvider.uri(this, first);
+        return folder(LIST_PREFIX + list.id(), list.name(), MediaMetadata.MEDIA_TYPE_PLAYLIST, artwork, list.tracks().size());
     }
 
     private List<MediaItem> smartFolders() {
@@ -1517,6 +1599,7 @@ public final class PlaybackService extends MediaLibraryService {
 
     private List<MediaItem> searchResults(String query, CarSearch.PlaybackPlan plan) {
         List<MediaItem> results = new ArrayList<>();
+        if (plan.control()) return results;
         for (AudioLibrary.Playlist list : search.playlists(query)) results.add(playlistFolder(list));
         results.addAll(items(plan.resume() ? library.snapshot() : plan.songs(), false, ""));
         return results;
@@ -1537,7 +1620,7 @@ public final class PlaybackService extends MediaLibraryService {
             case SMART -> R.drawable.car_chart;
             case ARTISTS -> R.drawable.car_artist;
             case ALBUMS -> R.drawable.car_album;
-            default -> 0;
+            default -> isMix(id) ? R.drawable.car_chart : 0;
         };
         Uri art = icon == 0 ? null : Uri.parse("android.resource://" + BuildConfig.APPLICATION_ID + "/" + icon);
         return folder(id, title, type, art, -1);

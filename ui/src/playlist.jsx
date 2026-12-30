@@ -4,6 +4,7 @@ import {
   Music2, Pencil, Play, Plus, Search, Sparkles, Trash2, UserRound, X,
 } from 'lucide-react';
 import { Cover, durationText, send } from './music-ui';
+import { PersonalMix } from './personal-mix';
 import { GlassButton } from './vendor/liquid-glass/glass-button';
 
 const filters = [
@@ -46,7 +47,7 @@ function sortSongs(list, mode) {
   return sorted;
 }
 
-function LibraryView({ library, playback, savedPlaylist, lyricsCandidates, lyricsSearching, bulkLyrics }) {
+function LibraryView({ active, library, playback, savedPlaylist, lyricsCandidates, lyricsSearching, bulkLyrics }) {
   const [category, setCategory] = useState('all');
   const [sort, setSort] = useState('default');
   const [detail, setDetail] = useState(null);
@@ -61,7 +62,9 @@ function LibraryView({ library, playback, savedPlaylist, lyricsCandidates, lyric
   const [batchTags, setBatchTags] = useState({ artist: '', album: '' });
   const { songs, playlists, favorites } = library;
   const songMap = useMemo(() => new Map(songs.map((song) => [song.id, song])), [songs]);
-  const list = detail?.type === 'playlist' ? playlists.find((entry) => entry.id === detail.id) : null;
+  const browseLists = [...(library.automatic || []), ...playlists];
+  const list = detail?.type === 'playlist' ? browseLists.find((entry) => entry.id === detail.id) : null;
+  const automatic = list?.id.startsWith('chart-');
   const activeDetail = detail && (detail.type !== 'playlist' || list);
   const favoritesSet = useMemo(() => new Set(favorites), [favorites]);
   const term = query.trim().toLocaleLowerCase('ko');
@@ -146,13 +149,13 @@ function LibraryView({ library, playback, savedPlaylist, lyricsCandidates, lyric
     : category === 'frequent' ? songs.filter((song) => song.playCount > 0)
       .slice().sort((a, b) => b.playCount - a.playCount || b.lastPlayedAt - a.lastPlayedAt)
     : songs;
-  const sortedTracks = sortSongs(scopedTracks, sort);
+  const sortedTracks = automatic ? scopedTracks : sortSongs(scopedTracks, sort);
   const visible = sortedTracks.filter(song => words && term ? hits?.has(song.id) : matchesSong(song, term));
   const scope = list ? `playlist:${list.id}` : activeDetail ? `${detail.type}:${detail.id}` : category;
   const smartTitle = activeDetail && detail.type === 'smart'
     ? (SMART_LISTS.find(([key]) => key === detail.id)?.[1] || detail.id) : '';
   const title = list?.name ?? (activeDetail ? smartTitle || detail.id || unknown(detail.type) : '재생목록');
-  const showSort = !grouped && !groupedPlaylists && !smartGroups && songs.length > 1;
+  const showSort = !automatic && !grouped && !groupedPlaylists && !smartGroups && songs.length > 1;
   const canSelect = !grouped && !groupedPlaylists && !smartGroups && scopedTracks.length > 0;
   const selectedIds = [...selected];
   const visibleSelectedAll = visible.length > 0 && visible.every((song) => selected.has(song.id));
@@ -174,10 +177,11 @@ function LibraryView({ library, playback, savedPlaylist, lyricsCandidates, lyric
         <div><h1 id="playlist-title">{title}</h1><p>{activeDetail ? scopedTracks.length : songs.length}곡</p></div>
         {!activeDetail && <GlassButton size="lg" className="add-mp3" pull={false} icon={<Plus aria-hidden="true" />}
           iconPosition="start" onClick={() => send('pickMp3')}>MP3 추가</GlassButton>}
-        {list && <GlassButton size="lg" pull={false} className="edit-list" icon={<Pencil aria-hidden="true" />} iconPosition="start"
+        {list && !automatic && <GlassButton size="lg" pull={false} className="edit-list" icon={<Pencil aria-hidden="true" />} iconPosition="start"
           onClick={() => setEditing({ ...list })}>편집</GlassButton>}
       </div>
 
+      {active && !activeDetail && <PersonalMix songMap={songMap} currentId={playback.id}/>}
       {!activeDetail && <div className="library-categories" role="group" aria-label="음원 분류">
         {filters.map(([value, label]) => <button key={value} type="button" aria-pressed={category === value}
           onClick={() => selectCategory(value)}>{label}</button>)}
@@ -191,7 +195,7 @@ function LibraryView({ library, playback, savedPlaylist, lyricsCandidates, lyric
         {canSelect && <button type="button" className={`select-toggle ${selecting ? 'selected' : ''}`}
           aria-pressed={selecting} onClick={toggleSelecting}>{selecting ? '선택 완료' : '다중 선택'}</button>}
       </div>}
-      {(songs.length > 0 || playlists.length > 0) && <label className="library-search">
+      {(songs.length > 0 || browseLists.length > 0) && <label className="library-search">
         <Search size={18} aria-hidden="true" /><input type="search" aria-label="재생목록 검색" placeholder={words ? "저장된 가사 검색" : "곡명 · 가수 · 초성 검색"}
           value={query} onChange={(event) => setQuery(event.target.value)} />
       </label>}
@@ -221,7 +225,7 @@ function LibraryView({ library, playback, savedPlaylist, lyricsCandidates, lyric
       {activeDetail && scopedTracks.length > 0 && <GlassButton size="lg" className="play-all" material="tinted" pull={false}
         disabled={!playback.ready} icon={<Play aria-hidden="true" />} iconPosition="start"
         onClick={() => play(scopedTracks[0].id)}>전체 재생</GlassButton>}
-      {list && <div className="playlist-export-row">
+      {list && !automatic && <div className="playlist-export-row">
         <button type="button" className="text-button" onClick={() => send('exportM3u', { playlistId: list.id })}>
           이 플레이리스트 M3U 내보내기
         </button>
@@ -257,7 +261,7 @@ function LibraryView({ library, playback, savedPlaylist, lyricsCandidates, lyric
 
       {grouped ? <GroupList type={category} songs={songs} term={term} select={selectDetail} />
         : groupedPlaylists ? <GroupButtons
-          groups={playlists.filter((entry) => includes(entry.name, term)).map((entry) => ({
+          groups={browseLists.filter((entry) => includes(entry.name, term)).map((entry) => ({
             id: entry.id, title: entry.name, count: entry.tracks.length, cover: songMap.get(entry.tracks[0]),
           }))}
           empty={term ? '일치하는 플레이리스트가 없습니다.' : '새 플레이리스트에 원하는 곡을 모아 보세요.'}
@@ -437,7 +441,7 @@ function sameLibraryProps(prev, next) {
   const b = next.playback || {};
   const bulkA = prev.bulkLyrics || {};
   const bulkB = next.bulkLyrics || {};
-  return prev.library === next.library
+  return prev.active === next.active && prev.library === next.library
     && a.id === b.id && a.playing === b.playing && a.ready === b.ready && a.message === b.message
     && prev.savedPlaylist === next.savedPlaylist
     && prev.lyricsCandidates === next.lyricsCandidates

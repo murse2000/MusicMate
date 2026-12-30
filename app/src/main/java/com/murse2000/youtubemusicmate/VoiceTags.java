@@ -113,6 +113,32 @@ final class VoiceTags {
         else edits.edit().putString(id, new JSONArray().put(year).put(genre).put(mood).toString()).apply();
     }
 
+    JSONObject backup() throws org.json.JSONException {
+        JSONObject data = new JSONObject();
+        for (var item : edits.getAll().entrySet()) {
+            if (item.getValue() instanceof String text) {
+                JSONArray row = decode(text);
+                data.put(item.getKey(), new JSONObject().put("year", row.optString(0))
+                        .put("genre", row.optString(1)).put("mood", row.optString(2)));
+            }
+        }
+        return data;
+    }
+
+    int restore(JSONObject saved, Map<String, String> mapping) {
+        if (saved == null) return 0;
+        int changes = 0;
+        for (var item : mapping.entrySet()) {
+            var row = saved.optJSONObject(item.getKey());
+            if (row == null || edits.contains(item.getValue())) continue;
+            try {
+                set(item.getValue(), row);
+                changes++;
+            } catch (IllegalArgumentException ignored) {}
+        }
+        return changes;
+    }
+
     JSONObject describe(String id) throws org.json.JSONException {
         Tag original = tags.getOrDefault(id, EMPTY);
         JSONArray row = decode(edits.getString(id, ""));
