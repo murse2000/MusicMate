@@ -84,10 +84,14 @@ final class AudioLibrary {
     private final Set<Runnable> listeners = new CopyOnWriteArraySet<>();
     private final Set<Runnable> statsListeners = new CopyOnWriteArraySet<>();
     private final Handler main = new Handler(Looper.getMainLooper());
+    final KoreaChart chart;
+    final VoiceTags voiceTags;
     private final ExecutorService scanner = Executors.newSingleThreadExecutor();
 
     private AudioLibrary(Context context) {
         this.context = context;
+        chart = new KoreaChart(context);
+        voiceTags = new VoiceTags(context);
         preferences = context.getSharedPreferences("audio_library", Context.MODE_PRIVATE);
         removed = new HashSet<>(preferences.getStringSet("removed", Collections.emptySet()));
         Map<String, String> idRemap = new HashMap<>();
@@ -151,6 +155,7 @@ final class AudioLibrary {
         } catch (JSONException e) {
             Log.w("AudioLibrary", "Could not read conversion state", e);
         }
+        voiceTags.refresh(this, scanner);
         if (deduped) persist();
         scanner.execute(() -> {
             if (!preferences.getBoolean("importedDownloads", false)) importExistingDownloads();
@@ -1013,6 +1018,7 @@ final class AudioLibrary {
             throw new IllegalStateException(e);
         }
         if (!notifyListeners) return;
+        voiceTags.refresh(this, scanner);
         BackupManager.schedule(context);
         main.post(() -> {
             for (Runnable listener : listeners) listener.run();

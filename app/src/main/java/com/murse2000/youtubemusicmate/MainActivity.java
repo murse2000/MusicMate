@@ -70,6 +70,8 @@ public final class MainActivity extends Activity {
     private final ExecutorService detailWorker = Executors.newFixedThreadPool(2);
     private boolean ready;
     private boolean resumed;
+    private boolean chartVisible;
+    private final Runnable chartListener = this::displayChart;
     private final Runnable libraryListener = this::displayLibrary;
     private final Runnable statsListener = () -> { if (resumed) displayLibrary(); };
     private final java.util.function.Consumer<JSONObject> sessionListener = this::display;
@@ -94,6 +96,7 @@ public final class MainActivity extends Activity {
         details = new TrackDetails(getApplicationContext());
         lyricsStore = new LyricsStore(getApplicationContext());
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
+        library.chart.addListener(chartListener);
         library.addListener(libraryListener);
         library.addStatsListener(statsListener);
         playback = new PlaybackUi(getApplicationContext(), data -> sendToPage("renderPlayback", data.toString()));
@@ -170,6 +173,11 @@ public final class MainActivity extends Activity {
 
     private void handleIntent(Intent intent) {
         if (intent == null) return;
+        if (MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH.equals(intent.getAction())) {
+            playback.playFromIntent(intent);
+            selectTab("home");
+            return;
+        }
         String wearCommand = intent.getStringExtra("wear_command");
         if (wearCommand != null && !wearCommand.isEmpty()) {
             // 워치가 폰 앱을 깨우며 전달한 명령. 서비스가 곧 시작되면 대기열에 저장됐다가 실행된다.
@@ -188,7 +196,39 @@ public final class MainActivity extends Activity {
         sendToPage("renderMusicMate", state.toString());
     }
 
+    private void displayChart() {
+        if (!ready || !resumed || !chartVisible) return;
+        try { sendToPage("renderKoreaChart", library.chart.view(library).toString()); }
+        catch (JSONException e) { session.showMessage("차트를 표시할 수 없습니다."); }
+    }
+
+    private void chartAction(JSONObject data) {
+        String id = data.optString("id");
+        switch (data.optString("action")) {
+            case "close" -> chartVisible = false;
+            case "load", "refresh" -> {
+                chartVisible = true;
+                library.chart.refresh("refresh".equals(data.optString("action")));
+                displayChart();
+            }
+            case "link" -> {
+                try { startActivity(new Intent(Intent.ACTION_VIEW, library.chart.link(id))); }
+                catch (ActivityNotFoundException e) { session.showMessage("Apple Music을 열 수 있는 앱이 없습니다."); }
+            }
+            case "play" -> {
+                var songs = library.chart.queue(library);
+                if (songs.isEmpty() || !id.isEmpty() && songs.stream().noneMatch(s -> s.id().equals(id))) {
+                    displayChart();
+                    session.showMessage("보관함에서 재생할 곡을 찾지 못했습니다.");
+                    return;
+                }
+                playback.playRanked(id.isEmpty() ? songs.get(0).id() : id, songs);
+            }
+        }
+    }
+
     private void displayLibrary() {
+        displayChart();
         sendToPage("renderPlaylist", library.forInterface().toString());
     }
 
@@ -643,6 +683,7 @@ public final class MainActivity extends Activity {
     protected void onDestroy() {
         transfers.close();
         session.detach(sessionListener);
+        library.chart.removeListener(chartListener);
         library.removeListener(libraryListener);
         library.removeStatsListener(statsListener);
         playback.close();
@@ -675,6 +716,9 @@ public final class MainActivity extends Activity {
                                 requestedTab = null;
                             }
                         }
+                        case "koreaChart" -> chartAction(data);
+                        case "voice" -> sendToPage("voiceState",
+                                VoiceSettings.handle(MainActivity.this, library, playback, data).toString());
                         case "words" -> searchWords(data.optString("term"));
                         case "wave" -> {
                             if (waveJob != null) waveJob.cancel(true);

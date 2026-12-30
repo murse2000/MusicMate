@@ -41,3 +41,8 @@
 .night18 .panel,.night18 .mini18{background:#0a0a0a}
 .night18 .app-frame:after,.night18 .full18:after{content:"";position:fixed;inset:0;z-index:9999;background:rgb(0 0 0 / var(--dim18));pointer-events:none}
 @media(prefers-reduced-motion:reduce){.player-visual .player-cover,.tape18 i{animation:none!important}}
+
+.commute{border-top:1px solid #fff2;margin-top:14px}
+.drive-hours{display:flex;gap:10px}
+.drive-hours input{flex:1;min-width:0;color:white;background:#302532;padding:9px;border-radius:10px;border:1px solid #fff2}
+.commute [role=alert]{color:#ffacb1;font-size:13px}

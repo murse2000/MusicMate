@@ -15,6 +15,7 @@ import java.util.List;
 /**
  * 다운로드 대기열을 앱 화면을 닫은 뒤에도 계속 처리하기 위한 전경 서비스.
  */
+@androidx.annotation.OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)
 public final class DownloadService extends Service {
     private static final String CHANNEL_ID = "downloads";
     private static final int NOTIFICATION_ID = 42002;
@@ -86,7 +87,8 @@ public final class DownloadService extends Service {
         }
         NotificationManager manager =
                 (NotificationManager) getSystemService(NotificationManager.class);
-        if (manager != null) manager.notify(NOTIFICATION_ID, buildNotification());
+        if (manager != null && manager.areNotificationsEnabled())
+            manager.notify(NOTIFICATION_ID, buildNotification());
     }
 
     private Notification buildNotification() {

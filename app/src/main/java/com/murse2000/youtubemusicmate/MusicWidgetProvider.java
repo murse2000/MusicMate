@@ -9,6 +9,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.widget.RemoteViews;
 
+@androidx.annotation.OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)
 public final class MusicWidgetProvider extends AppWidgetProvider {
     static final String ACTION_WIDGET = "com.murse2000.youtubemusicmate.WIDGET_COMMAND";
     private static final String EXTRA_CMD = "cmd";

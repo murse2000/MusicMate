@@ -1,8 +1,9 @@
 import { memo, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { AudioLines, Download, House, ListMusic, Power, Settings } from 'lucide-react';
+import { AudioLines, ChartNoAxesColumn, Download, House, ListMusic, Power, Settings } from 'lucide-react';
 import { GlassTabs } from './vendor/liquid-glass/glass-tabs';
 import { DownloadScreen, useDownload } from './download';
+import { KoreaChart } from './chart';
 import { Library } from './playlist';
 import { Player } from './player';
 import { SettingsScreen } from './settings';
@@ -16,6 +17,7 @@ import './listening.css';
 const tabs = [
   { value: 'home', label: '홈', icon: <House aria-hidden="true" /> },
   { value: 'playlist', label: '재생목록', icon: <ListMusic aria-hidden="true" /> },
+  { value: 'chart', label: '차트', icon: <ChartNoAxesColumn aria-hidden="true" /> },
   { value: 'download', label: '다운로드', icon: <Download aria-hidden="true" /> },
   { value: 'settings', label: '설정', icon: <Settings aria-hidden="true" /> },
 ];
@@ -206,6 +208,7 @@ function App() {
         <div hidden={tab !== 'playlist'}><Library library={library} playback={playback} savedPlaylist={savedPlaylist}
           lyricsCandidates={download.state.lyricsCandidates} lyricsSearching={download.state.lyricsSearching}
           bulkLyrics={download.state.bulkLyrics} /></div>
+        {tab === 'chart' && <KoreaChart currentId={playback.id}/>}
         <MemoDownloadScreen download={download} active={tab === 'download'} />
         {tab === 'settings' && <MemoSettingsScreen state={download.state}
           song={library.songs.find(song => song.id === (playback.id || playback.lastId)) || library.songs[0]} />}

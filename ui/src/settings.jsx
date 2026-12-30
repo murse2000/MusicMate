@@ -1,4 +1,5 @@
 import {Appearance} from './listening';
+import { VoicePanel } from './voice';
 import { StudioPanel } from "./studio";
 import { useEffect, useState } from 'react';
 import {
@@ -700,6 +701,7 @@ export function SettingsScreen({ state, song }) {
         {!reencode.running && outdated === 0 && <p className="theme-hint">모든 곡에 현재 설정이 적용되어 있습니다.</p>}
       </section>
 
+      <VoicePanel song={song} />
       <Appearance />
       <StudioPanel />
       <EqualizerPanel value={state.equalizerPreset || 'flat'} />

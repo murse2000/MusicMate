@@ -276,7 +276,11 @@ body.xmas-theme .app-frame::after {
   background: linear-gradient(180deg, #120e1800, #120e18 75%);
 }
 .app-tabs { width: min(100%, 506px); min-height: 55px; border: 1px solid #fdc9dc30; box-shadow: 0 8px 26px #07040aaa; }
-.app-tabs [role='radio'] { flex: 1; min-width: 0; font-size: 13px; min-height: 45px; padding-inline: 4px; gap: 5px; }
+.app-tabs [role='radio'] { flex: 1; min-width: 0; font-size: 12px; min-height: 45px; padding-inline: 2px; gap: 4px; }
+@media (max-width: 460px) {
+  .bottom-navigation .app-tabs [role='radio'] { flex-direction: column; font-size: 11px; gap: 2px; line-height: 1.2; padding: 4px 0; }
+  .bottom-navigation .app-tabs [role='radio'] svg { width: 17px; height: 17px; }
+}
 .app-tabs [role='radio'][aria-checked='false'] { color: #cebcca; }
 .app-tabs [role='radio'][aria-checked='true'] { color: #fff4f8; }
 .playlist-frame .wallpaper { height: 385px; background-position: center 29%; opacity: 0.65; }

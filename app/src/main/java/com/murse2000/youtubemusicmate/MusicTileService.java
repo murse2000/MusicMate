@@ -11,6 +11,7 @@ import android.os.Looper;
 import android.service.quicksettings.Tile;
 import android.service.quicksettings.TileService;
 
+@androidx.annotation.OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)
 public final class MusicTileService extends TileService {
     static void requestUpdate(Context context) {
         try {
@@ -38,18 +39,24 @@ public final class MusicTileService extends TileService {
         tile.updateTile();
     }
 
-    @Override
+    // The PendingIntent overload was added in API 34. Only the legacy branch calls this.
+    @android.annotation.SuppressLint("StartActivityAndCollapseDeprecated")
     @SuppressWarnings("deprecation")
+    private void openBeforeAndroid14(Intent intent) {
+        startActivityAndCollapse(intent);
+    }
+
+    @Override
     public void onClick() {
         super.onClick();
         if (!PlaybackService.externalCommand(this, "toggle")) {
             Intent open = new Intent(this, MainActivity.class).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             try {
-                try {
+                if (android.os.Build.VERSION.SDK_INT >= 34) {
                     startActivityAndCollapse(PendingIntent.getActivity(this, 0, open,
                             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
-                } catch (RuntimeException e) {
-                    startActivityAndCollapse(open);
+                } else {
+                    openBeforeAndroid14(open);
                 }
             } catch (RuntimeException ignored) { }
             return;

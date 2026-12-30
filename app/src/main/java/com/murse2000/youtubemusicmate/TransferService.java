@@ -5,6 +5,7 @@ import android.content.*;
 import android.os.*;
 import java.util.function.Consumer;
 
+@androidx.annotation.OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)
 public final class TransferService extends Service {
     private static final String CHANNEL="musicmate-transfers";
     private static final int ID=182;
@@ -70,7 +71,7 @@ public final class TransferService extends Service {
         task=new Transfers(this,message->main.post(()->{
             latest=message;
             if(listener!=null) listener.accept(message);
-            manager.notify(ID,notice(message));
+            if (manager.areNotificationsEnabled()) manager.notify(ID,notice(message));
         }));
         task.finished=success->main.post(()->{
             if(success) getSharedPreferences(CHANNEL,0).edit().clear().apply();

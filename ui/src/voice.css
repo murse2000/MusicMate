@@ -1,0 +1,28 @@
+.voice { overflow-wrap: anywhere; }
+.voice h2 { display: flex; gap: 8px; align-items: center; scroll-margin-top: 16px; }
+.voice h2 svg, .voice [role="status"] { color: var(--pink); }
+.voice p, .voice label, .voice small { font-size: 12px; color: var(--muted); line-height: 1.6; }
+.voice strong { font-size: 13px; display: block; }
+.voice form { display: flex; gap: 7px; margin-top: 14px; }
+.voice form button { flex: none; padding-inline: 10px; }
+.voice input, .voice textarea {
+  display: block; min-width: 0; width: 100%; padding: 10px; border-radius: 12px;
+  background: #09030d42; border: 1px solid var(--stroke); color: inherit;
+  font-size: 13px; scroll-margin-bottom: 42vh; user-select: text;
+}
+.voice textarea { margin-top: 10px; resize: vertical; }
+.voice input:focus, .voice textarea:focus { outline: 1px solid var(--pink); }
+.voice details { margin-top: 12px; border-top: 1px solid var(--stroke); }
+.voice summary { font-size: 13px; font-weight: 650; cursor: pointer; padding-top: 13px; }
+.voice details[open] summary { color: var(--pink); margin-bottom: 10px; }
+.voice details > button, .voice article button, .voice-result button { margin-top: 10px; }
+.voice-tags { display: grid; gap: 8px; grid-template-columns: 1fr 1.5fr; margin-top: 10px; }
+.voice-tags label:last-child { grid-column: 1/-1; }
+.voice-tags input { margin-top: 4px; color: white; }
+.voice-result, .voice article {
+  background: #ffffff09; border: 1px solid var(--stroke); border-radius: 14px;
+  margin-top: 12px; padding: 12px;
+}
+.voice-result strong { color: var(--pink); margin-bottom: 6px; }
+.voice small { display: block; font-size: 11px; }
+.voice-events { max-height: 52vh; overflow: auto; }

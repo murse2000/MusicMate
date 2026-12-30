@@ -42,6 +42,9 @@ export function StudioPanel() {
   const {devices,current,lists,config:c,allowed}=state;
   const device=selected||current;
   const profile=c[device]||{};
+  const vehicle=device==='androidAuto'||profile.vehicle;
+  const clock=min=>[Math.floor(min/60),min%60].map(n=>String(n).padStart(2,'0')).join(':');
+  const minutes=s=>{const [h,m]=s.split(':').map(Number);return h*60+m};
   const bands=c.bands||[0,0,0,0,0];
   function save(change) {
     const config={...c,...change};
@@ -72,15 +75,40 @@ export function StudioPanel() {
       <p className="theme-hint">아래 이퀄라이저에서 사용자 프리셋을 선택하세요. 주파수는 기기별로 다릅니다.</p>
     </section>
     <section className="panel studio">
-      <h2 className="section-label">기기별 재생 설정</h2>
+      <h2 className="section-label">Android Auto · 기기별 재생</h2>
       {!allowed && <button className="effect-chip" onClick={()=>send('devices')}>블루투스 기기 접근 허용</button>}
       <label>출력 기기<select value={device} onChange={e=>select(e.target.value)}>
         {Object.entries(devices).map(([id,name])=><option key={id} value={id}>{name}{id===current?' · 연결됨':''}</option>)}</select></label>
-      <label>음향<select value={profile.eq||''} onChange={e=>update({eq:e.target.value})}>
-        {['기본 설정','플랫','저음 강조','보컬','록','사용자'].map((name,i)=><option key={i} value={['','flat','bass','vocal','rock','custom'][i]}>{name}</option>)}</select></label>
-      {device.includes(':') && <>
+      {device!=="androidAuto" && <label>음향<select value={profile.eq||''} onChange={e=>update({eq:e.target.value})}>
+        {['기본 설정','플랫','저음 강조','보컬','록','사용자'].map((name,i)=><option key={i} value={['','flat','bass','vocal','rock','custom'][i]}>{name}</option>)}</select></label>}
+      {device.includes(':') && <button className={'effect-chip '+(vehicle?'selected':'')} aria-pressed={!!vehicle}
+        onClick={()=>update({vehicle:!vehicle,auto:false,scope:''})}>차량으로 지정</button>}
+      {(device.includes(':') || vehicle) && <>
         <label>연결 시 재생<select value={profile.auto?profile.scope:''} onChange={e=>update({auto:!!e.target.value,scope:e.target.value})}>
-          <option value="">자동 재생 끄기</option>{options}</select></label>
+          <option value="">자동 재생 끄기</option>
+          {vehicle && <><option value="driveResume">차량별 이어듣기</option><option value="driveMix">드라이브 믹스</option></>}{options}</select></label>
+        {vehicle && <>
+          <div className="effect-chips">
+            {[[ "stop","해제 시 정지",true ],["pauseGuidance","안내 중 일시정지",false],["weekends","주말 포함",false]].map(([key,label,fallback])=>{
+              const on=profile[key]??fallback;
+              return <button key={key} className={'effect-chip '+(on?'selected':'')} aria-pressed={on}
+                onClick={()=>update({[key]:!on})}>{label}</button>;
+            })}
+          </div>
+          <p className="theme-hint">안내 중 일시정지를 끄면 Android의 기본 음량 감소를 사용합니다. 내비게이션의 오디오 포커스 요청에 따라 동작합니다.</p>
+          {['driveAM','drivePM'].map((key,i)=>{
+            const start=profile[key+'Start']??(i?1020:420),end=profile[key+'End']??(i?1200:600);
+            return <div className="commute" key={key}>
+              <label>{i?'퇴근길':'출근길'}<select value={profile[key]||''} onChange={e=>update({[key]:e.target.value})}>
+                <option value="">사용 안 함</option><option value="driveMix">드라이브 믹스</option>{options}</select></label>
+              {profile[key] && <><div className="drive-hours">
+                {['Start','End'].map((suffix,n)=><input key={suffix} type="time" aria-label={(i?'퇴근':'출근')+(n?' 종료':' 시작')}
+                  value={clock(n?end:start)} onChange={e=>{if(e.target.value)update({[key+suffix]:minutes(e.target.value)})}}/>)}
+              </div>{start>=end && <p role="alert">종료 시간이 더 늦어야 적용됩니다.</p>}</>}
+            </div>
+          })}
+          <p className="theme-hint">{profile.auto?'연결 시 출근길 → 퇴근길 → 기본 재생 순으로 적용합니다.':'연결 시 재생을 켜면 출퇴근 시간표가 적용됩니다.'} 차량별 설정이 공통 설정보다 우선합니다.</p>
+        </>}
         <p className="theme-hint">차량과 이어폰별로 저장됩니다. 백그라운드 실행 제한에 따라 연결 시 재생이 지연될 수 있습니다.</p>
       </>}
     </section>

@@ -8,6 +8,7 @@ import androidx.media3.exoplayer.audio.*;
 import java.nio.*;
 import java.util.Arrays;
 
+@androidx.annotation.OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)
 final class Spectrum extends DefaultRenderersFactory implements TeeAudioProcessor.AudioBufferSink {
     private static volatile long requested;
     private static volatile String latest="[]";

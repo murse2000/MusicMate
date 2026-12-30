@@ -20,6 +20,7 @@ import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+@androidx.annotation.OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)
 final class MusicSession {
     private static final String DEFAULT_FOLDER = "다운로드 / YoutubeMusicMate";
     private static final Pattern SHARED_URL = Pattern.compile("https?://[^\\s<>]+", Pattern.CASE_INSENSITIVE);

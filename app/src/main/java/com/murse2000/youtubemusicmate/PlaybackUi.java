@@ -38,6 +38,7 @@ final class PlaybackUi {
     private boolean visible;
     private boolean lyricsVisible;
     private boolean released;
+    private MediaItem.RequestMetadata deferredSearch;
     private String deferredId = "";
     private List<AudioLibrary.Song> deferredQueue = Collections.emptyList();
     private JSONArray queue = new JSONArray();
@@ -77,7 +78,10 @@ final class PlaybackUi {
                 }
             });
             updateQueue();
-            if (!deferredId.isEmpty()) {
+            if (deferredSearch != null) {
+                playSearch(deferredSearch);
+                deferredSearch = null;
+            } else if (!deferredId.isEmpty()) {
                 String id = deferredId;
                 deferredId = "";
                 play(id, deferredQueue);
@@ -87,6 +91,41 @@ final class PlaybackUi {
         } catch (ExecutionException | InterruptedException e) {
             showMessage("재생 서비스에 연결하지 못했습니다.");
         }
+    }
+
+    void playFromIntent(android.content.Intent intent) {
+        String query = VoiceSettings.shortText(intent.getStringExtra(android.app.SearchManager.QUERY));
+        var request = new MediaItem.RequestMetadata.Builder().setSearchQuery(query)
+                .setExtras(VoiceSettings.intentHints(intent)).build();
+        if (player != null) playSearch(request);
+        else if (!released) {
+            deferredId = "";
+            deferredQueue = Collections.emptyList();
+            deferredSearch = request;
+        }
+    }
+
+    boolean playSearch(String query) {
+        if (player == null) return false;
+        Bundle extras = new Bundle();
+        extras.putBoolean(VoiceSettings.TEST_KEY, true);
+        playSearch(new MediaItem.RequestMetadata.Builder().setSearchQuery(query).setExtras(extras).build());
+        return true;
+    }
+
+    private void playSearch(MediaItem.RequestMetadata metadata) {
+        player.setMediaItem(new MediaItem.Builder().setRequestMetadata(metadata).build());
+        player.prepare();
+        player.play();
+    }
+
+    void playRanked(String id, List<AudioLibrary.Song> tracks) {
+        if (player == null) {
+            showMessage("재생 서비스 연결 후 다시 시도하세요.");
+            return;
+        }
+        player.setShuffleModeEnabled(false);
+        play(id, tracks);
     }
 
     void play(String id, List<AudioLibrary.Song> tracks) {
@@ -102,6 +141,7 @@ final class PlaybackUi {
         if (start < 0) return;
         if (player == null) {
             if (!connection.isDone()) {
+                deferredSearch = null;
                 deferredId = id;
                 deferredQueue = tracks;
             } else showMessage("재생 서비스에 연결하지 못했습니다.");

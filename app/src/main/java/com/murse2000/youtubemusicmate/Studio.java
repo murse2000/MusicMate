@@ -8,6 +8,7 @@ import android.os.*;
 import org.json.*;
 import androidx.media3.session.*;
 
+@androidx.annotation.OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)
 public final class Studio extends BroadcastReceiver {
     static JSONObject read(Context c) {
         try { return new JSONObject(c.getSharedPreferences("studio",0).getString("config","{}")); }
@@ -35,11 +36,11 @@ public final class Studio extends BroadcastReceiver {
         JSONArray lists=new JSONArray();
         for(var list:AudioLibrary.get(c).playlists())
             lists.put(new JSONObject().put("name",list.name()).put("id","playlist:"+list.id()));
-        JSONObject devices=new JSONObject().put("speaker","휴대전화");
+        JSONObject devices=new JSONObject().put("speaker","휴대전화").put("androidAuto","Android Auto 공통");
         String current=output(c);
         for(var d:c.getSystemService(AudioManager.class).getDevices(AudioManager.GET_DEVICES_OUTPUTS))
             if(key(d).equals(current)) devices.put(current,d.getProductName().toString());
-        boolean allowed=Build.VERSION.SDK_INT<31 || c.checkSelfPermission("android.permission.BLUETOOTH_CONNECT")==0;
+        boolean allowed=Build.VERSION.SDK_INT<31 || c.checkSelfPermission("android.permission.BLUETOOTH_CONNECT")==android.content.pm.PackageManager.PERMISSION_GRANTED;
         try {
             BluetoothAdapter adapter=c.getSystemService(BluetoothManager.class).getAdapter();
             if(allowed && adapter!=null) for(BluetoothDevice d:adapter.getBondedDevices())
@@ -89,7 +90,7 @@ public final class Studio extends BroadcastReceiver {
                 try {
                     MediaController controller=future.get();
                     if(address.equals(output(app))) {
-                        PlaybackService.commandFromWatch(app,new JSONObject().put("cmd","play_scope")
+                        PlaybackService.commandFromWatch(app,new JSONObject().put("cmd",preset.optBoolean("vehicle")?"vehicle_connected":"play_scope")
                                 .put("scope",preset.optString("scope","all")).toString());
                     }
                     handler.postDelayed(controller::release,1000);

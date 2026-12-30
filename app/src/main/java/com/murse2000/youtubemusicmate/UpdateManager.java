@@ -410,7 +410,7 @@ final class UpdateManager {
                     .setContentIntent(pending)
                     .setAutoCancel(true)
                     .build();
-            manager.notify(NOTIFICATION_ID, notification);
+            if (manager.areNotificationsEnabled()) manager.notify(NOTIFICATION_ID, notification);
         } catch (RuntimeException ignored) {
         }
     }
@@ -430,7 +430,7 @@ final class UpdateManager {
                 .setProgress(100, percent, false)
                 .setOngoing(true)
                 .build();
-        manager.notify(NOTIFICATION_ID, notification);
+        if (manager.areNotificationsEnabled()) manager.notify(NOTIFICATION_ID, notification);
     }
 
     private static void cancelNotification(Context context) {
