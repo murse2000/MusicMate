@@ -794,12 +794,47 @@ public final class MainActivity extends Activity {
         super.onDestroy();
     }
 
+    private void playCollection(JSONObject data) {
+        List<AudioLibrary.Song> tracks = library.selectedSongs(data.optJSONArray("ids"));
+        if (tracks.isEmpty()) {
+            Toast.makeText(this, "재생할 곡이 없습니다.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String id = data.optString("id", tracks.get(0).id());
+        if (tracks.stream().noneMatch(song -> song.id().equals(id))) {
+            Toast.makeText(this, "선택한 곡이 보관함에 없습니다.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        selectTab("home");
+        switch (data.optString("mode")) {
+            case "order" -> playback.playSelection(id, tracks, false);
+            case "shuffle" -> playback.playSelection(id, tracks, true);
+            case "ranked" -> playback.playRanked(id, tracks);
+            default -> playback.play(id, tracks);
+        }
+    }
+
+    private void editQueue(String command, JSONObject data) {
+        String message = PlaybackService.editQueue(command, data);
+        if (!message.isEmpty()) Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+        playback.refresh();
+    }
+
     private final class AppBridge {
         @JavascriptInterface public String spectrum() { return Spectrum.sample(); }
         @JavascriptInterface
         public void send(String command, String payload) {
-            int maxPayload = "shareYearCard".equals(command) ? 2_500_000 : 262_144;
-            if (payload == null || payload.length() > maxPayload || command == null) return;
+            if (payload == null || command == null) return;
+            int maxPayload = switch (command) {
+                case "shareYearCard", "playCollection", "queueNext", "queueLast", "saveQueuePlaylist",
+                        "savePlaylist", "addToPlaylistBatch" -> 2_500_000;
+                default -> 262_144;
+            };
+            if (payload.length() > maxPayload) {
+                runOnUiThread(() -> Toast.makeText(MainActivity.this,
+                        "한 번에 처리할 수 있는 크기를 넘었습니다. 항목 수를 줄여 주세요.", Toast.LENGTH_SHORT).show());
+                return;
+            }
             runOnUiThread(() -> {
                 if (page == null) return;
                 try {
@@ -895,10 +930,10 @@ public final class MainActivity extends Activity {
                         case "setSleepTimer" -> session.setSleepTimer(data);
                         case "lyricsOffsetDelta" -> session.changeLyricsOffset(data.optInt("delta", 0));
                         case "lyricsOffsetSet" -> session.setLyricsOffset(data.optInt("value", 0));
-                        case "queueNext" -> {
-                            String id = data.optString("id");
-                            if (library.find(id) != null) playback.playNext(id);
-                        }
+                        case "playSavedIndex" -> playback.jumpSaved(library, data.optInt("index", -1), data.optString("id"));
+                        case "playCollection" -> playCollection(data);
+                        case "playJump", "queueNext", "queueLast", "queueRemove", "queueMove",
+                                "queueKeepCurrent", "queueUndo" -> editQueue(command, data);
                         case "saveQueuePlaylist" -> {
                             String id = library.savePlaylist("", data.optString("name"), data.optJSONArray("ids"));
                             Toast.makeText(MainActivity.this, id == null ? "플레이리스트를 저장하지 못했습니다."
@@ -953,9 +988,6 @@ public final class MainActivity extends Activity {
                         case "playPrevious" -> playback.step(false);
                         case "playNext" -> playback.step(true);
                         case "seek" -> playback.seek(data.optLong("position"));
-                        case "playJump" -> playback.jump(data.optString("id"));
-                        case "queueRemove" -> playback.removeFromQueue(data.optInt("index", -1));
-                        case "queueMove" -> playback.moveInQueue(data.optInt("from", -1), data.optInt("to", -1));
                         case "playRepeat" -> playback.repeat();
                         case "playShuffle" -> playback.shuffle();
                         case "playVolume" -> playback.setVolume(data.optDouble("volume", 1));

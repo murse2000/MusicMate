@@ -130,13 +130,8 @@ final class PlaybackUi {
 
     void play(String id, List<AudioLibrary.Song> tracks) {
         int start = -1;
-        List<MediaItem> items = new ArrayList<>(tracks.size());
-        Bundle options = new Bundle();
-        options.putBoolean(PlaybackService.EXPLICIT_QUEUE, true);
-        MediaItem.RequestMetadata request = new MediaItem.RequestMetadata.Builder().setExtras(options).build();
-        for (AudioLibrary.Song track : tracks) {
-            if (track.id().equals(id)) start = items.size();
-            items.add(new MediaItem.Builder().setMediaId(track.id()).setRequestMetadata(request).build());
+        for (int i = 0; i < tracks.size(); i++) {
+            if (tracks.get(i).id().equals(id)) { start = i; break; }
         }
         if (start < 0) return;
         if (player == null) {
@@ -146,6 +141,17 @@ final class PlaybackUi {
                 deferredQueue = tracks;
             } else showMessage("재생 서비스에 연결하지 못했습니다.");
             return;
+        }
+        playAt(start, tracks);
+    }
+
+    private void playAt(int start, List<AudioLibrary.Song> tracks) {
+        Bundle options = new Bundle();
+        options.putBoolean(PlaybackService.EXPLICIT_QUEUE, true);
+        MediaItem.RequestMetadata request = new MediaItem.RequestMetadata.Builder().setExtras(options).build();
+        List<MediaItem> items = new ArrayList<>(tracks.size());
+        for (AudioLibrary.Song track : tracks) {
+            items.add(new MediaItem.Builder().setMediaId(track.id()).setRequestMetadata(request).build());
         }
         error = "";
         player.setMediaItems(items, start, C.TIME_UNSET);
@@ -172,52 +178,31 @@ final class PlaybackUi {
         else player.seekToPrevious();
     }
 
-    void jump(String id) {
-        if (player == null) return;
-        for (int index = 0; index < player.getMediaItemCount(); index++) {
-            if (id.equals(player.getMediaItemAt(index).mediaId)) {
-                player.seekToDefaultPosition(index);
-                if (player.getPlaybackState() == Player.STATE_IDLE) player.prepare();
-                player.play();
-                return;
-            }
+    void jumpSaved(AudioLibrary library, int index, String id) {
+        if (player == null || player.getMediaItemCount() != 0) return;
+        JSONArray saved = PlaybackService.savedIds(history);
+        if (index < 0 || index >= saved.length() || !id.equals(saved.optString(index))) return;
+        List<AudioLibrary.Song> tracks = new ArrayList<>();
+        int start = -1;
+        for (int i = 0; i < saved.length(); i++) {
+            AudioLibrary.Song song = library.find(saved.optString(i));
+            if (song == null) continue;
+            if (i == index) start = tracks.size();
+            tracks.add(song);
         }
+        if (start >= 0) playAt(start, tracks);
     }
 
-    void removeFromQueue(int index) {
-        if (player != null && index >= 0 && index < player.getMediaItemCount()) player.removeMediaItem(index);
-    }
-
-    void moveInQueue(int from, int to) {
-        if (player == null) return;
-        int count = player.getMediaItemCount();
-        if (from < 0 || to < 0 || from >= count || to >= count || from == to) return;
-        player.moveMediaItem(from, to);
+    void playSelection(String id, List<AudioLibrary.Song> tracks, boolean shuffle) {
+        if (player == null || tracks.isEmpty()) return;
+        if (player.getRepeatMode() == Player.REPEAT_MODE_ONE) player.setRepeatMode(Player.REPEAT_MODE_OFF);
+        player.setShuffleModeEnabled(shuffle);
+        if (shuffle) id = tracks.get(java.util.concurrent.ThreadLocalRandom.current().nextInt(tracks.size())).id();
+        play(id, tracks);
     }
 
     void setVolume(double value) { if (player != null) player.setVolume((float) Math.max(0, Math.min(1, value))); }
     void shuffle() { if (player != null) player.setShuffleModeEnabled(!player.getShuffleModeEnabled()); }
-
-    void playNext(String id) {
-        if (player == null) return;
-        Bundle options = new Bundle();
-        options.putBoolean(PlaybackService.EXPLICIT_QUEUE, true);
-        MediaItem.RequestMetadata request = new MediaItem.RequestMetadata.Builder().setExtras(options).build();
-        MediaItem item = new MediaItem.Builder().setMediaId(id).setRequestMetadata(request).build();
-        error = "";
-        int count = player.getMediaItemCount();
-        int current = player.getCurrentMediaItemIndex();
-        if (count == 0 || current == C.INDEX_UNSET) {
-            player.addMediaItem(item);
-            player.prepare();
-            player.play();
-        } else {
-            player.addMediaItem(Math.min(count, current + 1), item);
-            if (player.getPlaybackState() == Player.STATE_IDLE) player.prepare();
-        }
-        updateQueue();
-        refresh();
-    }
 
     void setLoopA() {
         if (player == null) return;
@@ -294,11 +279,15 @@ final class PlaybackUi {
         if (released) return;
         try {
             JSONObject data = new JSONObject().put("ready", player != null).put("message", error)
-                    .put("lastId", history.getString("id", "")).put("queue", queue);
+                    .put("lastId", PlaybackService.songKey(history.getString("id", ""))).put("queue", queue);
+            data.put("undo", PlaybackService.queueUndoLabel());
             if (player != null) {
+                if (queue.length() == 0 && history.contains("queue")) {
+                    data.put("savedQueue", PlaybackService.savedIds(history)).put("occurrence", history.getInt("occurrence", 1));
+                }
                 MediaItem current = player.getCurrentMediaItem();
                 if (current != null) {
-                    data.put("id", current.mediaId);
+                    data.put("id", PlaybackService.songKey(current.mediaId));
                     if (!current.mediaId.equals(loopTrackId)) {
                         loopA = -1;
                         loopB = -1;
@@ -314,7 +303,7 @@ final class PlaybackUi {
                 }
                 int nextIndex = player.getNextMediaItemIndex();
                 if (nextIndex >= 0 && nextIndex < player.getMediaItemCount()) {
-                    data.put("nextId", player.getMediaItemAt(nextIndex).mediaId);
+                    data.put("nextId", PlaybackService.songKey(player.getMediaItemAt(nextIndex).mediaId));
                 }
                 data.put("currentIndex", player.getCurrentMediaItemIndex());
                 data.put("playing", playing)
@@ -336,7 +325,7 @@ final class PlaybackUi {
 
     private void updateQueue() {
         JSONArray order = new JSONArray();
-        for (int index = 0; index < player.getMediaItemCount(); index++) order.put(player.getMediaItemAt(index).mediaId);
+        for (int index = 0; index < player.getMediaItemCount(); index++) order.put(PlaybackService.songKey(player.getMediaItemAt(index).mediaId));
         queue = order;
     }
 

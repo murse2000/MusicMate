@@ -20,6 +20,7 @@ import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.Player;
 import androidx.media3.common.Rating;
+import androidx.media3.common.Timeline;
 import androidx.media3.common.ThumbRating;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.exoplayer.ExoPlayer;
@@ -142,6 +143,29 @@ public final class PlaybackService extends MediaLibraryService {
     // 현재 재생 중인(일시정지 포함) 곡 id. 이 곡은 파일을 다시 쓰는 태그 수정/가사 적용을 피한다.
     private static volatile String activeSongId = "";
     private static volatile PlaybackService activeInstance;
+    private QueueEditor queueEditor;
+
+    static String queueUndoLabel() {
+        PlaybackService service = activeInstance;
+        return service == null ? "" : service.queueEditor.undoLabel();
+    }
+
+    static String editQueue(String command, JSONObject data) {
+        PlaybackService service = activeInstance;
+        if (service == null) return "재생 서비스 연결 후 다시 시도하세요.";
+        if (!command.equals("queueNext") && !command.equals("queueLast")) {
+            return service.queueEditor.edit(command, data);
+        }
+        JSONArray ids = data.optJSONArray("ids");
+        if (ids == null) ids = new JSONArray().put(data.optString("id"));
+        var chosen = service.library.selectedSongs(ids);
+        if (chosen.isEmpty()) return "예약할 곡을 찾지 못했습니다.";
+        // A cold start has an empty player even when the phone has a saved queue.
+        // Restore paused so a reservation neither overwrites it nor starts audio.
+        if (service.player.getMediaItemCount() == 0) service.restoreForReservation();
+        return service.queueEditor.reserve(chosen, command.equals("queueNext"));
+    }
+
     private static volatile String pendingWearCommand = "";
     private static volatile long pendingWearCommandAt = 0;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -288,6 +312,10 @@ public final class PlaybackService extends MediaLibraryService {
                 .setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build();
         player = new ExoPlayer.Builder(this,new Spectrum(this)).setAudioAttributes(audio, true)
                 .setHandleAudioBecomingNoisy(true).setWakeMode(C.WAKE_MODE_LOCAL).build();
+        queueEditor = new QueueEditor(player, id -> {
+            var song = library.find(id);
+            return song == null ? null : item(song, true, song.id());
+        });
         player.setShuffleModeEnabled(lastPlayback.getBoolean("shuffle", false));
         player.setRepeatMode(lastPlayback.getInt("repeat", Player.REPEAT_MODE_OFF));
         player.setVolume(lastPlayback.getFloat("volume", 1f));
@@ -308,6 +336,14 @@ public final class PlaybackService extends MediaLibraryService {
             if (drive.active() && !waitingForDrive && drivingPlayback) drive.credit(id);
         });
         player.addListener(new Player.Listener() {
+            private boolean playlistChanged;
+
+            @Override
+            public void onTimelineChanged(Timeline timeline, int reason) {
+                // A move, removal or reservation does not necessarily change the current song.
+                if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) playlistChanged = true;
+            }
+
             @Override
             public void onMediaItemTransition(MediaItem mediaItem, int reason) {
                 listening.transition(mediaItem == null ? "" : songKey(mediaItem.mediaId), reason);
@@ -322,6 +358,9 @@ public final class PlaybackService extends MediaLibraryService {
 
             @Override
             public void onEvents(Player source, Player.Events events) {
+                if (events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION)) {
+                    queueEditor.timelineChanged();
+                }
                 if (incoming != null && handoffAt==0 && (!player.isPlaying() || events.containsAny(
                         Player.EVENT_POSITION_DISCONTINUITY,Player.EVENT_TIMELINE_CHANGED,
                         Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED))) endBlend();
@@ -339,8 +378,12 @@ public final class PlaybackService extends MediaLibraryService {
                     saveDrive();
                 }
                 boolean transition = events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION);
-                if (transition) rememberPosition(true);
-                else if (events.containsAny(Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_POSITION_DISCONTINUITY)) {
+                if (playlistChanged || transition) {
+                    playlistChanged = false;
+                    if (player.getMediaItemCount() == 0) {
+                        lastPlayback.edit().remove("queue").remove("id").remove("position").remove("occurrence").apply();
+                    } else rememberPosition(true);
+                } else if (events.containsAny(Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_POSITION_DISCONTINUITY)) {
                     rememberPosition(false);
                 }
                 if (transition || events.containsAny(Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_PLAYBACK_STATE_CHANGED,
@@ -521,11 +564,7 @@ public final class PlaybackService extends MediaLibraryService {
 
     private void saveDrive() {
         if(waitingForDrive || !drive.active() || !drivingPlayback || player.getCurrentMediaItem()==null) return;
-        JSONArray ids=new JSONArray();
-        for(int i=0;i<player.getMediaItemCount();i++) ids.put(songKey(player.getMediaItemAt(i).mediaId));
-        drive.history().edit().putString("queue",ids.toString())
-                .putString("id",songKey(player.getCurrentMediaItem().mediaId))
-                .putLong("position",Math.max(0,player.getCurrentPosition())).apply();
+        savePosition(drive.history(), true);
     }
 
     private final Runnable startDrive=this::startDrivePlayback;
@@ -534,10 +573,10 @@ public final class PlaybackService extends MediaLibraryService {
         if(!drive.active() || !drive.config.optBoolean("auto")) return;
         String scope=DriveMode.scheduled(drive.config,java.util.Calendar.getInstance());
         boolean resume=DriveMode.RESUME.equals(scope);
-        var tracks=resume?drive.saved():drive.list(scope);
+        var tracks = resume ? savedTracks(drive.history()) : drive.list(scope);
         if(tracks.isEmpty() && resume) tracks=drive.mix();
         if(tracks.isEmpty()) return;
-        int index=resume?indexOf(tracks,drive.history().getString("id","")):-1;
+        int index = resume ? savedIndex(tracks, drive.history()) : -1;
         long position=index<0?0:drive.history().getLong("position",0);
         player.setMediaItems(items(tracks,true,""),Math.max(0,index),position);
         player.prepare();
@@ -827,22 +866,66 @@ public final class PlaybackService extends MediaLibraryService {
         activeSongId = current == null ? "" : songKey(current.mediaId);
     }
 
-    private static String songKey(String mediaId) {
+    static String songKey(String mediaId) {
         return mediaId.contains("/") ? trackId(mediaId) : mediaId;
     }
 
     private void rememberPosition(boolean includeQueue) {
+        savePosition(lastPlayback, includeQueue);
+    }
+
+    private void savePosition(SharedPreferences source, boolean includeQueue) {
         MediaItem current = player.getCurrentMediaItem();
-        if (current != null && library.find(songKey(current.mediaId)) != null) {
-            SharedPreferences.Editor editor = lastPlayback.edit()
-                    .putString("id", current.mediaId).putLong("position", player.getCurrentPosition());
-            if (includeQueue) {
-                JSONArray queue = new JSONArray();
-                for (int index = 0; index < player.getMediaItemCount(); index++) queue.put(player.getMediaItemAt(index).mediaId);
-                editor.putString("queue", queue.toString());
+        if (current == null) return;
+        String id = songKey(current.mediaId);
+        if (library.find(id) == null) return;
+        SharedPreferences.Editor editor = source.edit()
+                .putString("id", id).putLong("position", Math.max(0, player.getCurrentPosition()));
+        if (includeQueue) {
+            JSONArray queue = new JSONArray();
+            int currentIndex = player.getCurrentMediaItemIndex();
+            int occurrence = 0;
+            for (int i = 0; i < player.getMediaItemCount(); i++) {
+                String key = songKey(player.getMediaItemAt(i).mediaId);
+                queue.put(key);
+                if (i <= currentIndex && key.equals(id)) occurrence++;
             }
-            editor.apply();
+            editor.putString("queue", queue.toString()).putInt("occurrence", occurrence);
         }
+        editor.apply();
+    }
+
+    static JSONArray savedIds(SharedPreferences source) {
+        try {
+            JSONArray raw = new JSONArray(source.getString("queue", "[]"));
+            JSONArray ids = new JSONArray();
+            for (int i = 0; i < raw.length(); i++) ids.put(songKey(raw.optString(i)));
+            return ids;
+        } catch (JSONException ignored) { return new JSONArray(); }
+    }
+
+    private List<AudioLibrary.Song> savedTracks(SharedPreferences source) {
+        var tracks = new ArrayList<AudioLibrary.Song>();
+        JSONArray ids = savedIds(source);
+        for (int i = 0; i < ids.length(); i++) {
+            var song = library.find(ids.optString(i));
+            if (song != null) tracks.add(song);
+        }
+        return tracks;
+    }
+
+    private void restoreForReservation() {
+        var tracks = savedTracks(lastPlayback);
+        if (tracks.isEmpty()) return;
+        int index = savedIndex(tracks, lastPlayback);
+        long position = index < 0 ? 0 : lastPlayback.getLong("position", 0);
+        player.pause();
+        player.setMediaItems(items(tracks, true, ""), Math.max(index, 0), position);
+    }
+
+    private static int savedIndex(List<AudioLibrary.Song> tracks, SharedPreferences source) {
+        return QueueOrder.resumeIndex(tracks, AudioLibrary.Song::id,
+                songKey(source.getString("id", "")), source.getInt("occurrence", 1));
     }
 
     private void mixChanged() {
@@ -1454,17 +1537,10 @@ public final class PlaybackService extends MediaLibraryService {
         public ListenableFuture<MediaSession.MediaItemsWithStartPosition> onPlaybackResumption(MediaSession session,
                 MediaSession.ControllerInfo controller, boolean isForPlayback) {
             SharedPreferences source=drive.active() && drive.history().contains("queue")?drive.history():lastPlayback;
-            List<AudioLibrary.Song> catalog = new ArrayList<>();
-            try {
-                JSONArray saved = new JSONArray(source.getString("queue", "[]"));
-                for (int index = 0; index < saved.length(); index++) {
-                    AudioLibrary.Song song = library.find(songKey(saved.optString(index)));
-                    if (song != null) catalog.add(song);
-                }
-            } catch (JSONException ignored) { }
+            List<AudioLibrary.Song> catalog = savedTracks(source);
             if (catalog.isEmpty()) catalog = library.snapshot();
             if (catalog.isEmpty()) return Futures.immediateFailedFuture(new IllegalStateException("Playlist is empty"));
-            int index = indexOf(catalog, songKey(source.getString("id", "")));
+            int index = savedIndex(catalog, source);
             long position = index == C.INDEX_UNSET ? 0 : source.getLong("position", 0);
             return queue(items(catalog, true, ""), Math.max(0, index), position);
         }

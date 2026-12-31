@@ -5,6 +5,7 @@ import { GlassTabs } from './vendor/liquid-glass/glass-tabs';
 import { DownloadScreen, useDownload } from './download';
 import { KoreaChart } from './chart';
 import { Library } from './playlist';
+import { QueueSheet } from './queue';
 import { Player } from './player';
 import { SettingsScreen } from './settings';
 import { send } from './music-ui';
@@ -17,6 +18,8 @@ import './style.css';
 import './listening.css';
 
 import './refresh.css';
+
+import './queue.css';
 
 const tabs = [
   { value: 'home', label: '재생', icon: <Disc3 aria-hidden="true" /> },
@@ -75,6 +78,9 @@ function App() {
   const [savedPlaylist, setSavedPlaylist] = useState('');
   const [importPreview, setImportPreview] = useState(null);
   const [exitShow, setExitShow] = useState(false);
+  const [showQueue, setShowQueue] = useState(false);
+  const openQueue = useCallback(() => setShowQueue(true), []);
+  const closeQueue = useCallback(() => setShowQueue(false), []);
   const [inspect, setInspect] = useState('');
   const inspected = inspect && library.songs.find(item => item.id === inspect);
   const currentTab = useRef('home');
@@ -85,6 +91,7 @@ function App() {
     if (!back) history.current = [...history.current.filter(t => t !== next && t !== currentTab.current), currentTab.current];
     currentTab.current = next;
     setInspect('');
+    setShowQueue(false);
     setTab(next);
   }, []);
   usePagePosition(tab, tab === 'home' || tab === 'download');
@@ -228,7 +235,7 @@ function App() {
           <span className="brand-icon"><AudioLines size={19} strokeWidth={1.8} /></span>
           <span>Youtube<span className="brand-light">MusicMate</span></span>
         </header>}
-        {tab === 'home' && <Player library={library} playback={playback} lyrics={lyrics} navigate={navigate} inspect={setInspect}
+        {tab === 'home' && <Player openQueue={openQueue} library={library} playback={playback} lyrics={lyrics} navigate={navigate} inspect={setInspect}
           lyricsOffset={download.state.lyricsOffsetMs || 0} />}
         <div hidden={tab !== 'playlist'}><Library inspect={setInspect} active={tab === 'playlist'} library={library} playback={playback} savedPlaylist={savedPlaylist}
           bulkLyrics={download.state.bulkLyrics} /></div>
@@ -237,7 +244,8 @@ function App() {
         {tab === 'settings' && <MemoSettingsScreen state={download.state}
           song={library.songs.find(song => song.id === (playback.id || playback.lastId)) || library.songs[0]} />}
       </main>
-      {inspected && <SongSheet key={inspected.id} song={inspected} library={library}
+      {showQueue && <QueueSheet songs={library.songs} playback={playback} close={closeQueue} navigate={navigate}/>}
+      {inspected && <SongSheet key={inspected.id} song={inspected} library={library} playback={playback}
         close={() => setInspect('')} state={download.state} />}
       {importPreview && (
         <div className="exit-overlay" onClick={() => { setImportPreview(null); send('cancelImportBackup'); }}>
@@ -278,7 +286,7 @@ function App() {
           </div>
         </div>
       )}
-      {tab!=='home' && <Mini library={library} playback={playback} home={()=>navigate('home')}/>}
+      {tab!=='home' && <Mini openQueue={openQueue} library={library} playback={playback} home={()=>navigate('home')}/>}
       <nav className="bottom-navigation" aria-label="하단 메뉴">
         <GlassTabs aria-label="화면 선택" size="lg" options={tabs} value={tab} onValueChange={next => navigate(next)}
           className="app-tabs" highlightClassName="bg-[#714453]" />

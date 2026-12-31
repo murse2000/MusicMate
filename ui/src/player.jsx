@@ -1,20 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AudioLines, ChevronRight, Download, Ellipsis, Heart, ListMusic, Menu, MicVocal, Pause, Play, SlidersHorizontal, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Volume1, Volume2, X } from 'lucide-react';
+import { AudioLines, ChevronRight, Download, Ellipsis, Heart, ListMusic, MicVocal, Pause, Play, SlidersHorizontal, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Volume1, Volume2 } from 'lucide-react';
 import { Cover, durationText, send } from './music-ui';
 import {FullLyrics,Meter,useCoverGestures} from './listening';
 import { CoverLyrics } from './lyrics';
 import { Sheet } from './song-sheet';
 import { parseLrc } from './lrc';
 
-export function Player({ library, playback, lyrics, navigate, inspect, lyricsOffset = 0 }) {
+export function Player({ openQueue, library, playback, lyrics, navigate, inspect, lyricsOffset = 0 }) {
   const [full,setFull]=useState(false);
   const gestures=useCoverGestures(playback, () => { if (song) setFull(true); });
   const [panel, setPanel] = useState('');
   const [showTimed, setShowTimed] = useState(true);
-  const [queueSave, setQueueSave] = useState(null);
-  const [drag, setDrag] = useState(null);
-  const dragRef = useRef(null);
-  const queueListRef = useRef(null);
   const { songs, favorites } = library;
   const songMap = useMemo(() => new Map(songs.map((entry) => [entry.id, entry])), [songs]);
   const next = songMap.get(playback.nextId);
@@ -22,11 +18,6 @@ export function Player({ library, playback, lyrics, navigate, inspect, lyricsOff
   const previous = songMap.get(playback.lastId);
   const song = current || previous || songs[0];
   const actualQueue = Boolean(current && playback.queue?.length);
-  const queueKey = playback.queue ? playback.queue.join('\u0001') : '';
-  const queue = useMemo(() => (actualQueue
-    ? playback.queue.map((id, index) => ({ song: songMap.get(id), index })).filter((entry) => entry.song)
-    : songs.map((entry, index) => ({ song: entry, index }))),
-    [actualQueue, queueKey, songMap, songs]);
   const loopA = playback.loopA ?? -1;
   const loopB = playback.loopB ?? -1;
   const duration = current ? playback.duration || song?.duration || 0 : song?.duration || 0;
@@ -52,80 +43,10 @@ export function Player({ library, playback, lyrics, navigate, inspect, lyricsOff
     return () => send('lyricsVisible', { visible: false });
   }, [timedVisible,full]);
 
-  function closePanel() {
-    setPanel('');
-    setQueueSave(null);
-    dragRef.current = null;
-    setDrag(null);
-  }
-
   function toggle() {
     if (!song) return;
     if (current || previous) send('playToggle');
     else send('playTrack', { id: song.id });
-  }
-
-  function startQueueDrag(event, entry, position) {
-    const list = queueListRef.current;
-    if (!list || !actualQueue) return;
-    const rows = [...list.querySelectorAll(':scope > li')];
-    if (!rows.length) return;
-    const first = rows[0].getBoundingClientRect();
-    const last = rows[rows.length - 1].getBoundingClientRect();
-    const state = {
-      pointerId: event.pointerId, from: position, entryIndex: entry.index,
-      startY: event.clientY, over: position, dy: 0,
-      rowH: (last.bottom - first.top) / rows.length || 44,
-    };
-    dragRef.current = state;
-    try { event.currentTarget.setPointerCapture(event.pointerId); } catch (ignored) { }
-    setDrag(state);
-  }
-
-  function moveQueueDrag(event) {
-    const state = dragRef.current;
-    if (!state || event.pointerId !== state.pointerId) return;
-    const dy = event.clientY - state.startY;
-    const over = Math.max(0, Math.min(queue.length - 1, state.from + Math.round(dy / state.rowH)));
-    const next = { ...state, dy, over };
-    dragRef.current = next;
-    setDrag(next);
-  }
-
-  function endQueueDrag(event) {
-    const state = dragRef.current;
-    if (!state || event.pointerId !== state.pointerId) return;
-    dragRef.current = null;
-    setDrag(null);
-    if (state.over !== state.from) {
-      const target = queue[Math.max(0, Math.min(queue.length - 1, state.over))];
-      if (target) send('queueMove', { from: state.entryIndex, to: target.index });
-    }
-  }
-
-  function queueRowStyle(position) {
-    if (!drag) return undefined;
-    if (position === drag.from) return { transform: `translateY(${drag.dy}px)`, zIndex: 2 };
-    if (drag.from < drag.over && position > drag.from && position <= drag.over) return { transform: `translateY(${-drag.rowH}px)` };
-    if (drag.over < drag.from && position >= drag.over && position < drag.from) return { transform: `translateY(${drag.rowH}px)` };
-    return undefined;
-  }
-
-  // 제목만 길면 한 방향으로 계속 흘려 보여준다. 가수와 재생시간은 고정 열에 둔다 (내용이 바뀐 행만 측정한다).
-  function measureMarquee(el) {
-    if (!el) return;
-    const text = el.firstElementChild?.textContent || '';
-    if (el.dataset.mqText === text) return;
-    const box = el.parentElement;
-    if (!box || !box.clientWidth || !el.scrollWidth) return;
-    el.dataset.mqText = text;
-    el.classList.remove('mq-on');
-    el.style.animationDuration = '';
-    const contentW = el.scrollWidth;
-    if (contentW > box.clientWidth + 4) {
-      el.style.animationDuration = `${Math.max(3, contentW / 45).toFixed(1)}s`;
-      el.classList.add('mq-on');
-    }
   }
 
   function toggleLyrics() { setFull(true); }
@@ -163,7 +84,7 @@ export function Player({ library, playback, lyrics, navigate, inspect, lyricsOff
       <header className="now-header">
         <AudioLines aria-hidden="true" size={19}/>
         <h2>{playing ? '지금 재생 중' : current ? '일시정지' : '음악 재생'}</h2>
-        {actualQueue && <button className="queue-count" onClick={() => setPanel('queue')} aria-label="대기열 보기">
+        {actualQueue && <button className="queue-count" onClick={openQueue} aria-label="대기열 보기">
           {playback.currentIndex + 1} / {playback.queue.length}
         </button>}
         <button className="round-btn" disabled={!song} aria-label="곡 상세" onClick={() => inspect(song.id)}><Ellipsis/></button>
@@ -232,19 +153,19 @@ export function Player({ library, playback, lyrics, navigate, inspect, lyricsOff
             <button type="button" aria-expanded={full} onClick={toggleLyrics} disabled={!song}>
               <MicVocal size={18} aria-hidden="true" /> 전체 가사
             </button>
-            <button type="button" aria-expanded={panel === 'queue'} onClick={() => setPanel('queue')} disabled={!queue.length}>
+            <button type="button" onClick={openQueue} disabled={!playback.ready}>
               <ListMusic size={19} aria-hidden="true" /> 대기열
             </button>
             <button type="button" aria-expanded={panel === 'tools'} onClick={() => setPanel('tools')} disabled={!song}>
               <SlidersHorizontal size={18}/> {loopA >= 0 ? '반복 설정' : '재생 도구'}
             </button>
           </div>
-          {next && current && <button type="button" className="up-next" onClick={() => setPanel('queue')}>
+          {next && current && <button type="button" className="up-next" onClick={openQueue}>
             <Cover song={next}/>
             <span><small>다음 곡</small><strong>{next.title}{next.artist && ' · ' + next.artist}</strong></span>
             <ChevronRight size={18}/>
           </button>}
-          {panel === 'tools' && <Sheet title="재생 도구" close={closePanel}>
+          {panel === 'tools' && <Sheet title="재생 도구" close={() => setPanel('')}>
           <div className="player-extras">
             <div className="extra-group" role="group" aria-label="구간 반복">
               <span className="extra-label">구간 반복</span>
@@ -271,54 +192,6 @@ export function Player({ library, playback, lyrics, navigate, inspect, lyricsOff
         </div>
       </div>
 
-      {panel === 'queue' && <Sheet title={queueSave === null ? '대기열 · ' + queue.length + '곡' : '대기열 저장'}
-        close={closePanel} back={queueSave !== null ? () => setQueueSave(null) : undefined}>
-        {queueSave === null && <>
-        {actualQueue && <div className="queue-save-row">
-          <button type="button" className="text-button" onClick={() => setQueueSave('')}>현재 대기열을 플레이리스트로 저장</button>
-        </div>}
-        <ol className="player-queue" ref={queueListRef}>{queue.map((entry, position) => (
-            <li key={`${entry.song.id}-${entry.index}`} className={drag?.from === position ? 'dragging' : undefined}
-              style={queueRowStyle(position)}>
-              {actualQueue && <button type="button" className="queue-drag" aria-label={`${entry.song.title} 드래그하여 순서 변경`}
-                onPointerDown={(event) => startQueueDrag(event, entry, position)}
-                onPointerMove={moveQueueDrag} onPointerUp={endQueueDrag} onPointerCancel={endQueueDrag}>
-                <Menu size={18} aria-hidden="true" />
-              </button>}
-              <button type="button" className="queue-jump" aria-current={entry.song.id === current?.id || undefined} onClick={() =>
-                actualQueue ? send('playJump', { id: entry.song.id }) : send('playTrack', { id: entry.song.id })}>
-                <span className="queue-line"><span className="queue-marquee" ref={measureMarquee}><span>{entry.song.title}</span><span aria-hidden="true">{entry.song.title}</span></span></span>
-                <span className="queue-artist">{entry.song.artist || '가수 미상'}</span>
-                {entry.song.duration > 0 && <span className="queue-duration">{durationText(Math.floor(entry.song.duration / 1000))}</span>}
-              </button>
-              {actualQueue && <button type="button" className="queue-remove" aria-label={`${entry.song.title} 대기열에서 제거`}
-                onClick={() => send('queueRemove', { index: entry.index })}><X size={16} aria-hidden="true" /></button>}
-            </li>
-          ))}</ol>
-        </>}
-        {queueSave !== null && (
-          <form className="tag-edit-card" aria-label="대기열을 플레이리스트로 저장"
-            onSubmit={(event) => {
-              event.preventDefault();
-              const name = queueSave.trim();
-              if (!name || !actualQueue) return;
-              send('saveQueuePlaylist', { name, ids: playback.queue });
-              setQueueSave(null);
-            }}>
-            <h2>대기열을 플레이리스트로 저장</h2>
-            <p>{queue.length}곡을 새 플레이리스트에 저장합니다.</p>
-            <label>플레이리스트 이름
-              <input value={queueSave} maxLength={80} autoFocus placeholder="예: 퇴근길"
-                onFocus={(event) => setTimeout(() => event.target.scrollIntoView({ block: 'center' }), 350)}
-                onChange={(event) => setQueueSave(event.target.value)} />
-            </label>
-            <div className="exit-actions">
-              <button type="button" onClick={() => setQueueSave(null)}>취소</button>
-              <button type="submit" className="exit-confirm" disabled={!queueSave.trim()}>저장</button>
-            </div>
-          </form>
-        )}
-      </Sheet>}
     </section>
   );
 }

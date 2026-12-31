@@ -1,0 +1,80 @@
+.collection-play {
+  display: flex; gap: 9px; margin: 2px 0 12px;
+}
+.collection-play button, .queue-tools button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  min-height: 44px; border-radius: 14px; padding-inline: 8px; flex: 1;
+  background: #ffdae912; color: #f0dfe9; font-size: 14px; font-weight: 660;
+  border: 1px solid var(--line); word-break: keep-all;
+}
+.collection-play button:first-child { background: #ffb0c9; color: #311528; }
+.collection-play button:active, .queue-tools button:active { filter: brightness(.84); }
+.collection-play button:disabled { opacity: .45; }
+.select-bar .batch-play { margin: 0; gap: 6px; }
+.batch-play button { padding-inline: 3px; font-size: 13px; gap: 4px; }
+.batch-play button:last-child { flex: 0 0 44px; }
+.select-bar small, .queue-note { font-size: 12px; color: #e6bdd2; line-height: 1.5; }
+.sheet-menu .queue-note { margin: 0 0 10px 39px; }
+.library-page .select-bar { padding: 9px 12px 12px; gap: 7px; }
+@media (max-width: 360px) {
+  .batch-play button { font-size: 12px; }
+  .select-bar .select-bar-links button { padding-inline: 5px; }
+}
+
+/* Limit scrolling to the songs so search and undo remain reachable. */
+dialog.queue-sheet[open] { display: flex; flex-direction: column; overflow: hidden; }
+.queue-sheet > header { flex: none; padding-bottom: 0; }
+.queue-sheet .sheet-body {
+  display: flex; flex-direction: column; min-height: 0; padding: 0 16px max(16px, env(safe-area-inset-bottom));
+}
+.queue-summary, .queue-find, .queue-tools { display: flex; align-items: center; gap: 9px; }
+.queue-summary { margin: 2px 4px 12px; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.queue-summary strong { color: #ffb9d1; }
+.queue-summary span + span { margin-left: auto; }
+.queue-find .library-search { flex: 1; min-width: 0; margin: 0; background: #16101c; }
+.queue-find button, .queue-undo {
+  display: flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 42px; font-size: 13px; font-weight: 650; color: #ffc9dc;
+}
+.queue-find button { padding-inline: 5px; }
+.queue-tools { margin: 10px 0 6px; }
+.queue-tools button { font-size: 13px; min-height: 42px; padding: 6px 3px; }
+.queue-undo { flex: none; border-radius: 12px; background: #ff98bc16; margin-bottom: 6px; }
+.queue-empty { padding: 24px 0 12px; text-align: center; font-size: 14px; color: var(--muted); }
+.queue-empty button { font-weight: 700; margin-top: 12px; min-height: 44px; color: #ffb6cc; }
+.queue-sheet .player-queue {
+  min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
+  user-select: none; padding-bottom: 4px; margin: 0 -4px;
+}
+.player-queue .song-cover { width: 37px; height: 37px; flex: none; border-radius: 10px; }
+.player-queue li > button.queue-jump { border-radius: 13px; padding: 7px; gap: 10px; }
+.player-queue .queue-line { display: grid; grid-template-columns: minmax(0,1fr); font-weight: 660; font-size: 14px; gap: 2px; }
+.player-queue .queue-line small { color: var(--muted); font-size: 12px; font-weight: 400; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.player-queue .queue-marquee { width: max-content; }
+.player-queue .queue-duration { width: auto; flex: none; margin: 0; }
+.player-queue li > button.queue-drag { display: flex; flex-direction: column; gap: 0; min-height: 50px; }
+.player-queue .queue-drag small, .queue-number { color: #d3bfce; font-size: 11px; font-variant-numeric: tabular-nums; }
+.queue-number { width: 31px; flex: none; text-align: center; }
+.player-queue .dragging { position: relative; background: #432e44; border-radius: 14px; }
+.player-queue li > button.queue-remove { color: var(--muted); width: 38px; }
+.player-queue li > button:active { background-color: #ffffff0e; }
+@media (max-height: 530px) {
+  dialog.queue-sheet[open] { max-height: 98dvh; overflow-y: auto; }
+  .queue-sheet > header { padding-top: 9px; }
+  .queue-sheet .sheet-body { padding-bottom: 6px; }
+  .queue-sheet .player-queue { min-height: 62px; }
+  .queue-sheet .queue-summary { margin-bottom: 5px; }
+  .queue-find:focus-within + .queue-tools { display: none; }
+  .queue-sheet .queue-find { margin-bottom: 4px; }
+}
+@media (max-width: 360px) {
+  .queue-sheet .sheet-body { padding-inline: 12px; }
+  .player-queue li > button.queue-jump { padding-inline: 4px; gap: 6px; }
+  .player-queue .song-cover { width: 30px; height: 30px; }
+  .mini18 .mini-open { gap: 6px; }
+  .mini18 .cover-art { width: 34px; height: 34px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .queue-marquee.mq-on { animation: none; }
+  .player-queue li { transition: none; }
+}

@@ -444,6 +444,11 @@ final class AudioLibrary {
         return tracks;
     }
 
+    // Resolve the exact order shown by the phone, including searches and custom sorting.
+    synchronized List<Song> selectedSongs(JSONArray ids) {
+        return resolve(knownIds(ids));
+    }
+
     private List<Song> resolve(List<String> ids) {
         List<Song> result = new ArrayList<>();
         for (String id : ids) {

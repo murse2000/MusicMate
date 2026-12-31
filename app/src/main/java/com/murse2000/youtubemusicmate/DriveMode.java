@@ -82,16 +82,4 @@ final class DriveMode {
             return library.queue(scope);
         return Collections.emptyList();
     }
-
-    List<AudioLibrary.Song> saved() {
-        List<AudioLibrary.Song> tracks=new ArrayList<>();
-        try {
-            JSONArray ids=new JSONArray(history().getString("queue","[]"));
-            for(int i=0;i<ids.length();i++) {
-                var song=library.find(ids.optString(i));
-                if(song!=null) tracks.add(song);
-            }
-        } catch(JSONException ignored) {}
-        return tracks;
-    }
 }

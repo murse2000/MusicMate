@@ -1,11 +1,12 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowDown, ArrowLeft, ArrowUp, Check, ChevronDown, ChevronRight, Disc3, Ellipsis, Heart, LayoutGrid, List, ListMusic, ListPlus,
+  ArrowDown, ArrowLeft, ArrowUp, Check, ChevronDown, ChevronRight, Disc3, Ellipsis, Heart, LayoutGrid, List, ListEnd, ListMusic, ListPlus, Shuffle,
   Music2, Pencil, Play, Plus, Search, Sparkles, Trash2, UserRound, X,
 } from 'lucide-react';
 import { Cover, durationText, send } from './music-ui';
 import { useBack, usePagePosition, rememberPage, resetPage } from './navigation';
-import { Sheet } from './song-sheet';
+import { Sheet, PlaylistPicker, QueueNote } from './song-sheet';
+import { includes, matchesSong, selectedTrackIds, toggleVisible } from './music-filter';
 import { PersonalMix } from './personal-mix';
 import { GlassButton } from './vendor/liquid-glass/glass-button';
 
@@ -185,7 +186,7 @@ function LibraryView({ active, library, playback, savedPlaylist, inspect, bulkLy
     : songs;
   const sortedTracks = automatic ? scopedTracks : sortSongs(scopedTracks, sort);
   const visible = sortedTracks.filter(song => words && term ? hits?.has(song.id) : matchesSong(song, term));
-  const scope = list ? `playlist:${list.id}` : activeDetail ? `${detail.type}:${detail.id}` : category;
+  const searchingLyrics = words && term && !hits;
   const smartTitle = activeDetail && detail.type === 'smart'
     ? (SMART_LISTS.find(([key]) => key === detail.id)?.[1] || detail.id) : '';
   const title = list?.name ?? (activeDetail ? smartTitle || detail.id || unknown(detail.type) : '보관함');
@@ -204,11 +205,26 @@ function LibraryView({ active, library, playback, savedPlaylist, inspect, bulkLy
     setManage(false);
     send(command, data);
   }
-  const selectedIds = [...selected];
+  const selectedIds = selectedTrackIds(sortedTracks, selected);
+  const selectedVisible = selecting ? visible.filter(song => selected.has(song.id)).length : 0;
+  const hiddenCount = selectedIds.length - selectedVisible;
   const visibleSelectedAll = visible.length > 0 && visible.every((song) => selected.has(song.id));
   const allFavorite = selected.size > 0 && selectedIds.every((id) => favoritesSet.has(id));
 
-  function play(id) { send('playTrack', { id, scope }); }
+  function play(id, mode = automatic ? 'ranked' : 'row') {
+    // Send a snapshot. Rebuilding the scope natively loses search, sorting and lyrics filters.
+    send('playCollection', { ids: visible.map(song => song.id), id, mode });
+  }
+
+  function playSelected(mode) {
+    if (!selectedIds.length || !playback.ready) return;
+    if (mode === 'next' || mode === 'last') {
+      send(mode === 'next' ? 'queueNext' : 'queueLast', { ids: selectedIds });
+    } else {
+      send('playCollection', { ids: selectedIds, mode });
+    }
+    exitSelecting();
+  }
 
   function batchFavorite() {
     send('setFavoritesBatch', { ids: selectedIds, favorite: !allFavorite });
@@ -280,7 +296,7 @@ function LibraryView({ active, library, playback, savedPlaylist, inspect, bulkLy
         {showSort && <select aria-label="정렬" value={sort} onChange={e => updateFilters({ sort: e.target.value })}>
           {SORTS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select>}
-        {canSelect && <button className="select-toggle" onClick={startSelecting}>선택</button>}
+        {canSelect && <button className="select-toggle" disabled={!visible.length} onClick={startSelecting}>선택</button>}
       </div>}
       {active && jump && <Sheet title="초성 바로가기" close={() => setJump(false)}>
         <div className="letter-index">{[...initials].map(([label,index]) =>
@@ -305,9 +321,14 @@ function LibraryView({ active, library, playback, savedPlaylist, inspect, bulkLy
       </Sheet>}
       {bulkLyrics?.running && <button className="text-button" onClick={() => setManage(true)}>
         {bulkLyrics.done}/{bulkLyrics.total}곡 가사 찾는 중…</button>}
-      {activeDetail && scopedTracks.length > 0 && <GlassButton size="lg" className="play-all" material="tinted" pull={false}
-        disabled={!playback.ready} icon={<Play aria-hidden="true" />} iconPosition="start"
-        onClick={() => play(scopedTracks[0].id)}>전체 재생</GlassButton>}
+      {canSelect && !selecting && visible.length > 0 && !searchingLyrics && <div className="collection-play">
+        <button disabled={!playback.ready} onClick={() => play(visible[0].id, 'order')}>
+          <Play size={16} fill="currentColor"/> {term ? '검색 결과 재생' : '전체 재생'}
+        </button>
+        {visible.length > 1 && <button disabled={!playback.ready} onClick={() => play(visible[0].id, 'shuffle')}>
+          <Shuffle size={16}/> 셔플 재생
+        </button>}
+      </div>}
       {list && !automatic && <div className="playlist-export-row">
         <button type="button" className="text-button" onClick={() => send('exportM3u', { playlistId: list.id })}>
           이 플레이리스트 M3U 내보내기
@@ -318,29 +339,43 @@ function LibraryView({ active, library, playback, savedPlaylist, inspect, bulkLy
       {selecting && (
         <section className="panel select-bar" aria-label="선택한 곡 작업">
           <div className="select-bar-head">
-            <strong>{selected.size}곡 선택</strong>
+            <strong>{selectedIds.length}곡 선택</strong>
             <div className="select-bar-links">
-              <button type="button" className="text-button" onClick={() => setSelected(visibleSelectedAll ? new Set() : new Set(visible.map((song) => song.id)))}>
-                {visibleSelectedAll ? '선택 해제' : '전체 선택'}
+              <button type="button" className="text-button" disabled={!visible.length}
+                onClick={() => setSelected(current => toggleVisible(current, visible))}>
+                {visibleSelectedAll ? (term ? '결과 해제' : '선택 해제') : (term ? '결과 선택' : '전체 선택')}
               </button>
               <button type="button" className="text-button" onClick={exitSelecting}>완료</button>
             </div>
           </div>
-          <div className="select-actions">
-            <button type="button" className="effect-chip" disabled={selected.size === 0} onClick={batchFavorite}>
-              {allFavorite ? '즐겨찾기 해제' : '즐겨찾기 추가'}
+          {hiddenCount > 0 && <small>다른 검색에서 고른 {hiddenCount}곡도 포함됩니다.</small>}
+          <div className="collection-play batch-play">
+            <button disabled={!playback.ready || !selectedIds.length} onClick={() => playSelected('order')}>
+              <Play size={15} fill="currentColor"/> 선택 재생
             </button>
-            <button type="button" className="effect-chip" disabled={selected.size === 0}
-              onClick={() => setBatchPanel('playlist')}>플레이리스트 추가</button>
-            <button type="button" className="effect-chip" disabled={selected.size === 0}
-              onClick={() => { setBatchTags({ artist: '', album: '' }); setBatchPanel('tags'); }}>태그 수정</button>
-            <button type="button" className="effect-chip" disabled={selected.size === 0}
-              onClick={() => { send('reencodeBatch', { ids: selectedIds }); exitSelecting(); }}>다시 변환</button>
-            <button type="button" className="effect-chip danger-chip" disabled={selected.size === 0}
-              onClick={() => setBatchPanel('delete')}>삭제</button>
+            <button disabled={!playback.ready || !selectedIds.length} onClick={() => playSelected('next')}>
+              <ListPlus size={16}/> 다음에 재생
+            </button>
+            <button aria-label="선택한 곡 더보기" disabled={!selectedIds.length} onClick={() => setBatchPanel('menu')}>
+              <Ellipsis size={20}/>
+            </button>
           </div>
+          {selectedIds.length > 0 && <QueueNote playback={playback}/>}
         </section>
       )}
+      {active && batchPanel === 'menu' && <Sheet title={selectedIds.length + '곡 선택'} close={() => setBatchPanel('')}>
+        <div className="sheet-menu">
+          <button disabled={!playback.ready} onClick={() => playSelected('shuffle')}><Shuffle/>선택곡 셔플 재생</button>
+          <button disabled={!playback.ready} onClick={() => playSelected('last')}><ListEnd/>맨 뒤에 예약</button>
+          <QueueNote playback={playback}/>
+          <button onClick={() => setBatchPanel('playlist')}><ListMusic/>플레이리스트에 추가</button>
+          <button onClick={batchFavorite}><Heart/>{allFavorite ? '즐겨찾기 해제' : '즐겨찾기 추가'}</button>
+          <button onClick={() => { setBatchTags({ artist: '', album: '' }); setBatchPanel('tags'); }}><Pencil/>태그 수정</button>
+          <button onClick={() => { send('reencodeBatch', { ids: selectedIds }); exitSelecting(); }}><Disc3/>다시 변환</button>
+          <hr/>
+          <button className="danger" onClick={() => setBatchPanel('delete')}><Trash2/>파일 삭제</button>
+        </div>
+      </Sheet>}
 
       {grouped ? <GroupList grid={grid} type={category} songs={songs} term={term} select={selectDetail} />
         : groupedPlaylists ? <GroupButtons grid={grid}
@@ -359,30 +394,15 @@ function LibraryView({ active, library, playback, savedPlaylist, inspect, bulkLy
             enabled={Boolean(playback.ready)} inspect={inspect} play={play}
             selecting={selecting} selected={selected.has(song.id)} onToggleSelect={toggleSelected}
             onLongPress={target => { setSelecting(true); setSelected(new Set([target.id])); }} />)}
-        </ul> : <LibraryEmpty text={term ? '검색 결과가 없습니다.'
+        </ul> : <LibraryEmpty text={searchingLyrics ? '저장된 가사를 검색하고 있습니다…' : term ? '검색 결과가 없습니다.'
           : activeDetail && detail.type === 'smart' ? '조건에 맞는 곡이 없습니다.'
           : category === 'favorites' ? '즐겨찾기에 넣은 곡이 없습니다.'
           : activeDetail ? '아직 이 목록에 저장된 곡이 없습니다.' : '다운로드한 MP3가 여기에 표시됩니다.'} />}
 
-      {batchPanel === 'playlist' && (
-        <div className="exit-overlay" onClick={() => setBatchPanel('')}>
-          <div className="exit-card" role="dialog" aria-modal="true" aria-label="플레이리스트에 추가" onClick={(event) => event.stopPropagation()}>
-            <h2>어느 플레이리스트에 추가할까요?</h2>
-            <p>{selected.size}곡 선택됨</p>
-            {playlists.length > 0 ? (
-              <div className="song-action-list">
-                {playlists.map((entry) => (
-                  <button type="button" key={entry.id} onClick={() => {
-                    send('addToPlaylistBatch', { playlistId: entry.id, ids: selectedIds });
-                    exitSelecting();
-                  }}><ListMusic size={18} aria-hidden="true" /> {entry.name}</button>
-                ))}
-                <button type="button" onClick={() => setBatchPanel('')}>취소</button>
-              </div>
-            ) : <div className="exit-actions"><button type="button" onClick={() => setBatchPanel('')}>닫기</button></div>}
-          </div>
-        </div>
-      )}
+      {active && batchPanel === 'playlist' && <Sheet title={selectedIds.length + '곡을 플레이리스트에 추가'}
+        close={() => setBatchPanel('')} back={() => setBatchPanel('menu')}>
+        <PlaylistPicker playlists={playlists} ids={selectedIds} close={exitSelecting}/>
+      </Sheet>}
 
       {batchPanel === 'tags' && (
         <form className="exit-overlay" aria-label="태그 일괄 수정" onClick={() => setBatchPanel('')}
@@ -442,6 +462,7 @@ function sameLibraryProps(prev, next) {
   const bulkA = prev.bulkLyrics || {};
   const bulkB = next.bulkLyrics || {};
   return prev.active === next.active && prev.library === next.library
+    && a.shuffle === b.shuffle && a.repeat === b.repeat && a.savedQueue?.length === b.savedQueue?.length
     && a.id === b.id && a.playing === b.playing && a.ready === b.ready && a.message === b.message
     && prev.savedPlaylist === next.savedPlaylist
     && bulkA.running === bulkB.running && bulkA.done === bulkB.done && bulkA.total === bulkB.total;
@@ -515,7 +536,7 @@ function GroupList({ grid, type, songs, term, select }) {
     buckets.set(id, group);
   }
   const groups = [...buckets.values()].filter(({ title }) => includes(title, term))
-    .sort((left, right) => left.title.localeCompare(right.title, 'ko'));
+    .sort((left, right) => titleCollator.compare(left.title, right.title));
   return <GroupButtons grid={grid} groups={groups} icon={type === 'artist' ? UserRound : Disc3} select={(id) => select(type, id)}
     empty={term ? '검색 결과가 없습니다.' : '분류할 음원이 없습니다.'} />;
 }
@@ -601,9 +622,4 @@ function LibraryEmpty({ text }) {
   return <div className="panel playlist-empty"><span className="empty-icon"><Music2 size={23} aria-hidden="true" /></span><p>{text}</p></div>;
 }
 
-function matchesSong(song, term) { return includes(`${song.title} ${song.artist} ${song.album}`, term); }
-function includes(text, term) { const key = text.toLocaleLowerCase('ko').replace(/\s/g, '');
-  const q = term.replace(/\s/g, '');
-  return key.includes(q) || (/^[ㄱ-ㅎ]+$/.test(q) &&
-    key.replace(/[가-힣]/g, c => 'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ'[Math.floor((c.charCodeAt(0)-44032)/588)]).includes(q)); }
 function unknown(type) { return type === 'artist' ? '가수 미상' : '앨범 미상'; }

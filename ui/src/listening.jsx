@@ -1,14 +1,15 @@
 import {useEffect,useRef,useState} from 'react';
-import {Pause,Play,SkipForward,SkipBack,X,Heart,ArrowUpFromLine} from 'lucide-react';
+import {Pause,Play,SkipForward,SkipBack,X,Heart,ListMusic,ArrowUpFromLine} from 'lucide-react';
 import {Cover,send} from './music-ui';
 import {activeLine} from './lrc';
 
-export function Mini({library,playback:p,home}) {
+export function Mini({library,playback:p,home,openQueue}) {
   const song=library.songs.find(s=>s.id===(p.id||p.lastId));
   if(!song) return null;
   const liked=library.favorites.includes(song.id);
   return <aside className="mini18" aria-label="미니 플레이어">
     <button className="mini-open" onClick={home}><Cover song={song}/><span>{song.title}<small>{song.artist||'가수 미상'}</small></span></button>
+    <button aria-label="대기열 보기" onClick={openQueue}><ListMusic size={19}/></button>
     <button aria-label="즐겨찾기" aria-pressed={liked} onClick={()=>send('favorite',{id:song.id})}><Heart size={18} fill={liked?'#ff94b4':'none'}/></button>
     <button aria-label={p.playing?'일시정지':'재생'} onClick={()=>send('playToggle')}>{p.playing?<Pause/>:<Play/>}</button>
     <button aria-label="다음 곡" disabled={!p.next} onClick={()=>send('playNext')}><SkipForward size={19}/></button>
