@@ -46,20 +46,20 @@ function VoiceTags({ song, value, update }) {
 function VoiceLog({ state, update, tryQuery }) {
   return <details>
     <summary>수신 기록 · {state.enabled ? state.events.length + '건' : '꺼짐'}</summary>
-    <p>최근 20건의 검색어, 요청 앱, 검색 결과 수를 기기에 저장합니다. 음성은 녹음하지 않습니다. 끄면 기록이 삭제됩니다.</p>
+    <p>최근 20건의 연결·제어, 검색어, 요청 앱, 검색 결과와 재생 오류를 기기에 저장합니다. 음성은 녹음하지 않습니다. 끄면 기록이 삭제됩니다.</p>
     <div className="effect-chips">
       <button aria-pressed={state.enabled} className={'effect-chip' + (state.enabled ? ' selected' : '')}
         onClick={() => update('logging', { enabled: !state.enabled })}>{state.enabled ? '기록 끄기' : '기록 켜기'}</button>
       <button className="effect-chip" onClick={() => update('load')}><RotateCw size={13}/>새로고침</button>
       {!!state.events.length && <button className="effect-chip" onClick={() => update('clear')}>지우기</button>}
     </div>
-    {state.enabled && !state.events.length && <p>아직 수신한 검색 요청이 없습니다.</p>}
+    {state.enabled && !state.events.length && <p>아직 기록이 없습니다. 차량에서 앱을 열고 음성으로 요청한 뒤 주차 중 새로고침하세요.</p>}
     <div className="voice-events">
       {[...state.events].reverse().map((event, index) => <article key={index}>
         <small>{new Date(event.time).toLocaleString('ko-KR')} · {event.action}{event.projected && ' · 차량 연결'}</small>
-        <strong>{event.query || '검색어 없음'}</strong>
+        {!event.diagnostic && <strong>{event.query || '검색어 없음'}</strong>}
         {!!event.hints.length && <p>{event.hints.join(' · ')}</p>}
-        <p>{event.reason}{!event.resume && ' · ' + event.count + '곡'}{event.shuffle && ' · 셔플'}</p>
+        <p>{event.reason}{!event.diagnostic && !event.resume && ' · ' + event.count + '곡'}{event.shuffle && ' · 셔플'}</p>
         <small>{event.source}</small>
         {event.query && <button className="effect-chip" onClick={() => tryQuery(event.query)}>검색어만 테스트</button>}
       </article>)}

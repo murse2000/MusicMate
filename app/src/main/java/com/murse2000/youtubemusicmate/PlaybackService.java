@@ -4,6 +4,8 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
 import android.media.AudioManager;
 import android.media.audiofx.Equalizer;
 import android.net.Uri;
@@ -337,6 +339,11 @@ public final class PlaybackService extends MediaLibraryService {
         });
         player.addListener(new Player.Listener() {
             private boolean playlistChanged;
+
+            @Override
+            public void onPlayerError(androidx.media3.common.PlaybackException error) {
+                VoiceSettings.diagnostic(PlaybackService.this, getPackageName(), projected, "재생 오류", error.getErrorCodeName());
+            }
 
             @Override
             public void onTimelineChanged(Timeline timeline, int reason) {
@@ -1292,10 +1299,35 @@ public final class PlaybackService extends MediaLibraryService {
                 && controller.isPackageNameVerified());
     }
 
+    // A Google voice client may bind separately from Android Auto without media-control
+    // privileges. Require both the actual calling UID and the system Play services signer.
+    private boolean verifiedVoiceClient(MediaSession.ControllerInfo controller) {
+        String name = controller.getPackageName();
+        if (!"com.google.android.googlequicksearchbox".equals(name)
+                && !"com.google.android.apps.bard".equals(name)) return false;
+        PackageManager pm = getPackageManager();
+        try {
+            ApplicationInfo gms = pm.getApplicationInfo("com.google.android.gms", 0);
+            return (gms.flags & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
+                    && pm.getApplicationInfo(name, 0).uid == controller.getUid()
+                    && pm.checkSignatures(name, gms.packageName) == PackageManager.SIGNATURE_MATCH;
+        } catch (PackageManager.NameNotFoundException | SecurityException ignored) {
+            return false;
+        }
+    }
+
     private final class BrowserCallback implements MediaLibrarySession.Callback {
         @Override
         public MediaSession.ConnectionResult onConnect(MediaSession mediaSession, MediaSession.ControllerInfo controller) {
-            if (canControlLibrary(controller)) {
+            boolean libraryController = canControlLibrary(controller);
+            boolean standard = controller.isTrusted() || "com.android.systemui".equals(controller.getPackageName())
+                    || (!libraryController && verifiedVoiceClient(controller));
+            if (controller.getUid() != Process.myUid() && !"com.android.systemui".equals(controller.getPackageName())) {
+                VoiceSettings.diagnostic(PlaybackService.this, controller.getPackageName(), projected,
+                        libraryController || standard ? "미디어 연결" : "연결 거절",
+                        libraryController || standard ? "연결 허용 · 검색 요청은 별도 표시" : "미디어 컨트롤러 인증 실패");
+            }
+            if (libraryController) {
                 return new MediaSession.ConnectionResult.AcceptedResultBuilder(mediaSession)
                         .setAvailableSessionCommands(MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
                                 .buildUpon().add(ADD_FAVORITE).add(REMOVE_FAVORITE).add(ADD_TO_CAR_PLAYLIST)
@@ -1307,11 +1339,29 @@ public final class PlaybackService extends MediaLibraryService {
                         .setAvailableSessionCommands(MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
                                 .buildUpon().add(ADD_FAVORITE).add(REMOVE_FAVORITE).build()).build();
             }
-            if (controller.isTrusted()
-                    || "com.android.systemui".equals(controller.getPackageName())) {
+            if (standard) {
                 return MediaLibrarySession.Callback.super.onConnect(mediaSession, controller);
             }
             return MediaSession.ConnectionResult.reject();
+        }
+
+        @Override
+        public boolean onMediaButtonEvent(MediaSession session, MediaSession.ControllerInfo controller, Intent intent) {
+            android.view.KeyEvent key = intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
+            if (key != null && key.getAction() == android.view.KeyEvent.ACTION_DOWN && key.getRepeatCount() == 0) {
+                VoiceSettings.diagnostic(PlaybackService.this, controller.getPackageName(), projected,
+                        "미디어 버튼", android.view.KeyEvent.keyCodeToString(key.getKeyCode()));
+            }
+            return MediaLibrarySession.Callback.super.onMediaButtonEvent(session, controller, intent);
+        }
+
+        @Override
+        public int onPlayerCommandRequest(MediaSession session, MediaSession.ControllerInfo controller, int command) {
+            if (controller.getUid() != Process.myUid() && command == Player.COMMAND_PLAY_PAUSE) {
+                VoiceSettings.diagnostic(PlaybackService.this, controller.getPackageName(), projected,
+                        "재생 제어", "재생 또는 일시정지 요청 수신");
+            }
+            return MediaLibrarySession.Callback.super.onPlayerCommandRequest(session, controller, command);
         }
 
         @Override
@@ -1470,6 +1520,12 @@ public final class PlaybackService extends MediaLibraryService {
                     return withChart(metadata.searchQuery, metadata.extras, () -> {
                         var plan = requestedPlan(controller, "대기열 추가", metadata.searchQuery, metadata.extras);
                         if (plan.control()) return Futures.immediateFuture(Collections.emptyList());
+                        if (plan.resume()) {
+                            var saved = savedTracks(lastPlayback);
+                            if (saved.isEmpty()) saved = library.snapshot();
+                            int index = Math.max(0, savedIndex(saved, lastPlayback));
+                            return Futures.immediateFuture(items(saved.subList(index, saved.size()), true, ""));
+                        }
                         return Futures.immediateFuture(items(plan.songs(), true, ""));
                     });
                 }
@@ -1529,13 +1585,21 @@ public final class PlaybackService extends MediaLibraryService {
                 if (plan.shuffle() || plan.ranked()) player.setShuffleModeEnabled(plan.shuffle());
                 return queue(items(plan.songs(), true, ""), 0, startPositionMs);
             }
-            if (plan.resume()) return onPlaybackResumption(session, controller, true);
+            if (plan.resume()) return resumeQueue();
             return Futures.immediateFailedFuture(new IllegalArgumentException("No matching tracks"));
         }
 
         @Override
         public ListenableFuture<MediaSession.MediaItemsWithStartPosition> onPlaybackResumption(MediaSession session,
                 MediaSession.ControllerInfo controller, boolean isForPlayback) {
+            if (isForPlayback && controller.getUid() != Process.myUid()) {
+                VoiceSettings.diagnostic(PlaybackService.this, controller.getPackageName(), projected,
+                        "이어 듣기 요청", "검색어 없이 재생 요청 수신");
+            }
+            return resumeQueue();
+        }
+
+        private ListenableFuture<MediaSession.MediaItemsWithStartPosition> resumeQueue() {
             SharedPreferences source=drive.active() && drive.history().contains("queue")?drive.history():lastPlayback;
             List<AudioLibrary.Song> catalog = savedTracks(source);
             if (catalog.isEmpty()) catalog = library.snapshot();

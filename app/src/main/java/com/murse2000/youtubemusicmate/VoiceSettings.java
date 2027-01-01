@@ -60,10 +60,24 @@ final class VoiceSettings {
                     .put("query", shortText(query)).put("hints", hints)
                     .put("reason", plan.reason()).put("shuffle", plan.shuffle()).put("resume", plan.resume())
                     .put("count", plan.songs().size());
-            JSONArray rows = history(prefs);
-            while (rows.length() >= LIMIT) rows.remove(0);
-            prefs.edit().putString("events", rows.put(event).toString()).apply();
+            append(prefs, event);
         } catch (JSONException ignored) {}
+    }
+
+    static void diagnostic(Context context, String source, boolean projected, String action, String reason) {
+        SharedPreferences prefs = prefs(context);
+        if (!prefs.getBoolean("enabled", false)) return;
+        try {
+            append(prefs, new JSONObject().put("time", System.currentTimeMillis()).put("action", action)
+                    .put("source", shortText(source)).put("projected", projected).put("diagnostic", true)
+                    .put("reason", reason).put("hints", new JSONArray()).put("query", ""));
+        } catch (JSONException ignored) {}
+    }
+
+    private static void append(SharedPreferences prefs, JSONObject event) {
+        JSONArray rows = history(prefs);
+        while (rows.length() >= LIMIT) rows.remove(0);
+        prefs.edit().putString("events", rows.put(event).toString()).apply();
     }
 
     static void validate(String text) {

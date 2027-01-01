@@ -180,6 +180,12 @@ final class CarSearch {
         }
 
         if (isGenericTarget(target) || isResumeRequest(key, target) || (shuffle && isLooseRequest(key))) {
+            // Some hosts put the spoken request in EXTRA_MEDIA_TITLE, even for "play music".
+            // Only retry a title by itself. Never discard an explicit artist, list or album.
+            if (!title.isEmpty() && artist.isEmpty() && album.isEmpty() && genre.isEmpty() && listName.isEmpty()) {
+                PlaybackPlan fallback = plan(title, null);
+                if (!fallback.control() && (!fallback.songs().isEmpty() || fallback.resume())) return fallback;
+            }
             if (hasStructuredTarget(extras)) return new PlaybackPlan(Collections.emptyList(), shuffle, "요청한 곡 정보와 일치하지 않음");
             if (shuffle) return new PlaybackPlan(library.snapshot(), true, "전체 곡");
             return new PlaybackPlan(Collections.emptyList(), false, "이어듣기", true, false);

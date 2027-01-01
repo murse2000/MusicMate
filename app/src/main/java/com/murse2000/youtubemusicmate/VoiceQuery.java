@@ -24,7 +24,9 @@ final class VoiceQuery {
             + "블랙핑크=Blackpink\n뉴진스=NewJeans\n아이브=IVE\n악동뮤지션=AKMU,악뮤\n"
             + "소녀시대=Girls Generation,SNSD\n빅뱅=BigBang\n트와이스=Twice\n에스파=aespa\n볼빨간사춘기=볼사,BOL4\n아일릿=ILLIT\n정국=Jung Kook\n임영웅=Lim Young Woong\n"
             + "르세라핌=LE SSERAFIM\n데이식스=DAY6\n라이즈=RIIZE\n세븐틴=SEVENTEEN\n태연=Taeyeon\n지드래곤=G-Dragon,GD";
-    private static final Pattern APP = Pattern.compile("^(?:유튜브|youtube)?(?:뮤직메이트|musicmate)(?:앱)?(?:에서|으로|로|한테|에게)?");
+    private static final String APP_NAME = "(?:유튜브|youtube)?(?:뮤직메이트|musicmate)(?:앱)?";
+    private static final Pattern APP = Pattern.compile("^(?:" + APP_NAME + "(?:에서|으로|로|한테|에게)?|앱(?:으로|에서))");
+    private static final Pattern APP_AFTER_TITLE = Pattern.compile(APP_NAME + "(?:에서|으로|로)(?=(?:재생|틀어|들려|$))");
     private static final Pattern ERA = Pattern.compile("((?:19|20)?[0-9]{2})년(대)?(?:에나온|에발매된|의)?");
     private static final Pattern FILLER = Pattern.compile(
             "(?:듣기좋은|듣고싶어|노래들|곡들|노래|음악|곡|뮤직|장르|위주로|쭉|계속|연속으로|추천해줘|추천|만|좀|의|를|을)+$");
@@ -75,7 +77,9 @@ final class VoiceQuery {
         readAliases(VoiceSettings.prefs(context).getString("aliases", ""));
     }
 
-    static String clean(String key) { return APP.matcher(key).replaceFirst(""); }
+    static String clean(String key) {
+        return APP_AFTER_TITLE.matcher(APP.matcher(key).replaceFirst("")).replaceFirst("");
+    }
 
     private void readAliases(String text) {
         for (String row : text.split("\n")) {

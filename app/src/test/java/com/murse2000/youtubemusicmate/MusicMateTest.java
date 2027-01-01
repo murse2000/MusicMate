@@ -7,6 +7,14 @@ import static org.junit.Assert.*;
 import static com.murse2000.youtubemusicmate.KoreaChart.Region.*;
 
 public class MusicMateTest {
+    @Test public void voiceRoutingWordsAreSeparateFromTheMusicRequest() {
+        assertEquals("음악재생해줘", VoiceQuery.clean(CarSearch.normalize("유튜브뮤직메이트 앱으로 음악재생해줘.")));
+        assertEquals("음악재생해줘", VoiceQuery.clean(CarSearch.normalize("앱으로 음악 재생해줘")));
+        assertEquals("머무르노래재생해줘", VoiceQuery.clean(CarSearch.normalize("머무르 노래 유튜브뮤직메이트 앱으로 재생해줘")));
+        assertEquals("머무르노래재생해줘", VoiceQuery.clean(CarSearch.normalize("머무르 노래 재생해줘")));
+        assertEquals("앱솔루트", VoiceQuery.clean("앱솔루트"));
+    }
+
     @Test public void onlyQualifyAfterHalfOrThirtySeconds() {
         assertEquals(30000L, ListeningTracker.threshold(0));
         assertEquals(30000L, ListeningTracker.threshold(180000));
